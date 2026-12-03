@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+variant=debug
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release)
+            variant=release
+            shift
+            ;;
+        --debug)
+            variant=debug
+            shift
+            ;;
+        -h|--help)
+            cat <<'USAGE'
+Usage: scripts/build-remote [--debug|--release]
+  --debug    Run unit tests and assemble debug APK (app-debug.apk)
+  --release  Run unit tests and assemble split arm64-v8a & armeabi-v7a release APKs
+USAGE
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+host=${BUILD_HOST:?Set BUILD_HOST (e.g. user@build-host)}
+sshcmd=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$host")
+# Keep every uploaded snapshot and APK separate from existing remote projects.
+remote=$("${sshcmd[@]}" 'mkdir -p ~/ShadowIcbm-builds && mktemp -d ~/ShadowIcbm-builds/build.XXXXXXXX')
+[[ "$remote" =~ ^/[a-zA-Z0-9_./-]+/ShadowIcbm-builds/build\.[a-zA-Z0-9]+$ ]]
+tar --exclude='app/build' -czf - app core gradle gradlew scripts settings.gradle build.gradle gradle.properties |
+    "${sshcmd[@]}" "tar -xzf - -C '$remote'"
+
+# Sync local cached shoes native libraries for the selected build variant.
+local_jni="app/build/shoes/${variant}/jniLibs"
+if [[ ! -d "$local_jni" && "$variant" == "debug" && -d app/build/shoes/jniLibs ]]; then
+    local_jni="app/build/shoes/jniLibs"
+fi
+if [[ -d "$local_jni" ]]; then
+    for so in "$local_jni"/*/libshoes.so; do
+        [[ -f "$so" ]] || continue
+        abi=$(basename "$(dirname "$so")")
+        cache=".cache/shadowicbm/shoes-v0.3.8/${variant}/jniLibs/${abi}/libshoes.so"
+        digest=$(sha256sum "$so" | cut -d' ' -f1)
+        if ! "${sshcmd[@]}" "cd ~ && echo '$digest  $cache' | sha256sum -c --status" 2>/dev/null; then
+            "${sshcmd[@]}" "cd ~ && mkdir -p '$(dirname "$cache")' && cat > '$remote/libshoes.tmp' && echo '$digest  $remote/libshoes.tmp' | sha256sum -c --status && mv '$remote/libshoes.tmp' '$cache'" < "$so"
+        fi
+    done
+fi
+
+gradle_tasks=":app:testDebugUnitTest :app:assembleDebug"
+if [[ "$variant" == "release" ]]; then
+    gradle_tasks=":app:testDebugUnitTest :app:assembleRelease"
+fi
+
+"${sshcmd[@]}" "bash -s -- '$remote' '$gradle_tasks'" <<'REMOTE'
+set -e
+if [[ -f ~/meizu20inf/env-build.sh ]]; then
+    cd ~/meizu20inf
+    source ./env-build.sh
+fi
+cd "$1"
+if [[ -z ${ANDROID_HOME:-} && -d ~/Android/Sdk/platforms/android-35 ]]; then export ANDROID_HOME=~/Android/Sdk; fi
+if [[ -n ${ANDROID_HOME:-} ]]; then export ANDROID_SDK_ROOT="$ANDROID_HOME"; fi
+./gradlew $2
+REMOTE
+
+fetch_apk() {
+    local artifact=$1
+    local digest
+    digest=$("${sshcmd[@]}" "sha256sum '$remote/$artifact'" | cut -d' ' -f1)
+    mkdir -p "$(dirname "$artifact")"
+    local tmp
+    tmp=$(mktemp "$artifact.XXXXXX")
+    "${sshcmd[@]}" "gzip -2c '$remote/$artifact'" | gzip -dc > "$tmp"
+    echo "$digest  $tmp" | sha256sum -c - --status
+    chmod 0644 "$tmp"
+    mv "$tmp" "$artifact"
+    printf 'Remote: %s:%s/%s\nLocal: %s\nSHA-256: %s\n' "$host" "$remote" "$artifact" "$artifact" "$digest"
+    ls -lh "$artifact"
+}
+
+if [[ "$variant" == "release" ]]; then
+    fetch_apk "app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+    fetch_apk "app/build/outputs/apk/release/app-armeabi-v7a-release.apk"
+else
+    fetch_apk "app/build/outputs/apk/debug/app-debug.apk"
+fi

@@ -1,0 +1,120 @@
+plugins {
+    id 'com.android.application'
+}
+
+def splitAbis = project.hasProperty('splitAbi')
+        ? project.property('splitAbi').toString().toBoolean()
+        : gradle.startParameter.taskNames.any { it.toLowerCase(Locale.ROOT).contains('release') }
+
+def releaseStoreFile = findProperty('RELEASE_STORE_FILE') ?: System.getenv('RELEASE_STORE_FILE')
+def releaseStorePassword = findProperty('RELEASE_STORE_PASSWORD') ?: System.getenv('RELEASE_STORE_PASSWORD')
+def releaseKeyAlias = findProperty('RELEASE_KEY_ALIAS') ?: System.getenv('RELEASE_KEY_ALIAS')
+def releaseKeyPassword = findProperty('RELEASE_KEY_PASSWORD') ?: System.getenv('RELEASE_KEY_PASSWORD')
+def hasReleaseKeystore = releaseStoreFile != null && !releaseStoreFile.toString().trim().isEmpty()
+
+android {
+    namespace 'dev.shadowicbm'
+    compileSdk 35
+    buildToolsVersion "35.0.1"
+
+    defaultConfig {
+        applicationId 'dev.shadowicbm'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        minSdk 31
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    androidResources {
+        localeFilters += ['en', 'zh']
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            debuggable false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    splits {
+        abi {
+            enable splitAbis
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a'
+            universalApk false
+        }
+    }
+    sourceSets {
+        debug {
+            jniLibs.srcDirs += layout.buildDirectory.dir('shoes/debug/jniLibs')
+        }
+        release {
+            jniLibs.srcDirs += layout.buildDirectory.dir('shoes/release/jniLibs')
+        }
+    }
+}
+
+def abiCodes = ['armeabi-v7a': 1, 'arm64-v8a': 2]
+android.applicationVariants.configureEach { variant ->
+    variant.outputs.configureEach { output ->
+        def abiFilter = output.getFilter(com.android.build.OutputFile.ABI)
+        if (abiFilter != null && abiCodes.containsKey(abiFilter)) {
+            output.versionCodeOverride = variant.versionCode * 10 + abiCodes[abiFilter]
+        }
+    }
+}
+
+def shoesDebugJniDir = layout.buildDirectory.dir('shoes/debug/jniLibs')
+def shoesReleaseJniDir = layout.buildDirectory.dir('shoes/release/jniLibs')
+
+def fetchCoreDebug = tasks.register('fetchShoesDebug', Exec) {
+    def script = rootProject.file('scripts/fetch-shoes')
+    inputs.file(script)
+    outputs.dir(shoesDebugJniDir)
+    commandLine 'bash', script, shoesDebugJniDir.get().asFile, 'debug'
+}
+
+def fetchCoreRelease = tasks.register('fetchShoesRelease', Exec) {
+    def script = rootProject.file('scripts/fetch-shoes')
+    inputs.file(script)
+    outputs.dir(shoesReleaseJniDir)
+    commandLine 'bash', script, shoesReleaseJniDir.get().asFile, 'release'
+}
+
+tasks.matching { it.name == 'mergeDebugJniLibFolders' }.configureEach {
+    dependsOn(fetchCoreDebug)
+}
+tasks.matching { it.name == 'mergeReleaseJniLibFolders' }.configureEach {
+    dependsOn(fetchCoreRelease)
+}
+
+dependencies {
+    implementation 'com.google.android.material:material:1.14.0'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.google.code.gson:gson:2.13.2'
+    implementation 'org.yaml:snakeyaml:2.3'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+}

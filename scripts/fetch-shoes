@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+out=$1
+variant=${2:-debug}
+version=0.3.8
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/shadowicbm/shoes-v${version}/${variant}/jniLibs"
+legacy_cache="${XDG_CACHE_HOME:-$HOME/.cache}/shadowicbm/shoes-v${version}/jniLibs"
+
+mkdir -p "$out"
+if find "$out" -name 'libshoes.so' -size +0c | grep -q .; then
+    exit 0
+fi
+
+src_cache=""
+if [[ -d "$cache" ]] && find "$cache" -name 'libshoes.so' -size +0c | grep -q .; then
+    src_cache="$cache"
+elif [[ "$variant" == "debug" && -d "$legacy_cache" ]] && find "$legacy_cache" -name 'libshoes.so' -size +0c | grep -q .; then
+    src_cache="$legacy_cache"
+fi
+
+if [[ -n "$src_cache" ]]; then
+    for so in "$src_cache"/*/libshoes.so; do
+        [[ -f "$so" ]] || continue
+        abi=$(basename "$(dirname "$so")")
+        mkdir -p "$out/$abi"
+        cp -f "$so" "$out/$abi/libshoes.so"
+        chmod 0644 "$out/$abi/libshoes.so" 2>/dev/null || true
+    done
+    exit 0
+fi
+
+echo "Missing shoes v${version} (${variant}) native libraries at $cache; run scripts/build-shoes --${variant} first." >&2
+exit 1

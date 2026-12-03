@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $# != 1 || ! $1 =~ ^[a-zA-Z0-9_.:-]+$ ]]; then
+    echo 'Usage: scripts/verify-spx SERIAL (see ssh-dev-spx --adb "adb devices -l")' >&2
+    exit 2
+fi
+serial=$1
+apk=app/build/outputs/apk/debug/app-debug.apk
+[[ -r "$apk" ]] || { echo "Missing $apk" >&2; exit 1; }
+ssh-dev-spx --adb 'adb devices -l'
+# Initialize ADB before streaming binary data through SSH.
+adb="/tmp/spx-adb/bin/adb -s '$serial'"
+api=$(ssh-dev-spx "$adb shell getprop ro.build.version.sdk" | tr -d '\r')
+[[ "$api" =~ ^[0-9]+$ && "$api" -ge 31 ]] || { echo "Android 12+ required (API $api)" >&2; exit 1; }
+digest=$(sha256sum "$apk" | cut -d' ' -f1)
+stage=$(ssh-dev-spx 'mktemp -d /tmp/shadowicbm.XXXXXX')
+[[ "$stage" =~ ^/tmp/shadowicbm\.[a-zA-Z0-9]+$ ]]
+remote="$stage/debug.apk"
+cleanup() { ssh-dev-spx "if test -f '$remote'; then rm '$remote'; fi; rmdir '$stage'"; }
+trap cleanup EXIT
+ssh-dev-spx "cat > '$remote'" < "$apk"
+ssh-dev-spx "echo '$digest  $remote' | sha256sum -c - && $adb install -r '$remote'"
+launch=$(ssh-dev-spx "$adb shell am start -W -n dev.shadowicbm/.MainActivity" | tr -d '\r')
+printf '%s\n' "$launch"
+[[ "$launch" == *"Status: ok"* ]]
+ssh-dev-spx "$adb shell pidof dev.shadowicbm"

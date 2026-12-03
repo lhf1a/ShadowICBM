@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/content" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="top" android:baselineAligned="false"
+    android:paddingHorizontal="@dimen/page_margin" android:paddingTop="8dp" android:paddingBottom="32dp">
+    <LinearLayout android:id="@+id/primary_pane" android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:orientation="vertical" />
+    <LinearLayout android:id="@+id/supporting_pane" android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:layout_marginStart="24dp" android:orientation="vertical" />
+</LinearLayout>

@@ -1,0 +1,59 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft M3 orbital trajectory ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#5500838F"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M28,62 A27,27 0 0,0 74,72" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="38">
+        <!-- Soft velocity plume (M3 tertiary indigo + cyan core) -->
+        <path
+            android:fillColor="#FF5C6BC0"
+            android:pathData="M48,69 H60 L56.8,79.5 Q54,84.5 51.2,79.5 Z" />
+        <path
+            android:fillColor="#FF4DD0E1"
+            android:pathData="M50.5,69 H57.5 L55.4,76 Q54,79 52.6,76 Z" />
+        <!-- Left shadow fin -->
+        <path
+            android:fillColor="#FF004F5C"
+            android:pathData="M44.5,53 L36.2,64.2 Q34.8,66.2 35.6,68.2 L36.4,70.2 Q37.1,71.8 39,71.2 L45.5,68.4 Z" />
+        <!-- Right lit fin -->
+        <path
+            android:fillColor="#FF00838F"
+            android:pathData="M63.5,53 L71.8,64.2 Q73.2,66.2 72.4,68.2 L71.6,70.2 Q70.9,71.8 69,71.2 L62.5,68.4 Z" />
+        <!-- Left shadow half of fuselage -->
+        <path
+            android:fillColor="#FF00606F"
+            android:pathData="M54,23 C48.2,29.5 44.5,38.5 44.5,48.5 V65.5 Q44.5,69 48,69 H54 Z" />
+        <!-- Right lit half of fuselage -->
+        <path android:pathData="M54,23 C59.8,29.5 63.5,38.5 63.5,48.5 V65.5 Q63.5,69 60,69 H54 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="54"
+                    android:startY="23"
+                    android:endX="64"
+                    android:endY="69"
+                    android:type="linear">
+                    <item android:color="#FF26C6DA" android:offset="0.0" />
+                    <item android:color="#FF0097A7" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Nuclear radiation emblem disc (M3 amber-gold + deep teal trefoil) -->
+        <path
+            android:fillColor="#FFFFD54F"
+            android:pathData="M54,41.3 A7.2,7.2 0 1,0 54,55.7 A7.2,7.2 0 1,0 54,41.3 Z" />
+        <path
+            android:fillColor="#FF00323B"
+            android:pathData="M54.00,47.25 A1.25,1.25 0 1,0 54.00,49.75 A1.25,1.25 0 1,0 54.00,47.25 Z M55.12,46.55 L56.90,43.48 A5.80,5.80 0 0,1 59.80,48.50 L56.25,48.50 A2.25,2.25 0 0,0 55.12,46.55 Z M55.12,50.45 L56.90,53.52 A5.80,5.80 0 0,1 51.10,53.52 L52.88,50.45 A2.25,2.25 0 0,0 55.12,50.45 Z M51.75,48.50 L48.20,48.50 A5.80,5.80 0 0,1 51.10,43.48 L52.88,46.55 A2.25,2.25 0 0,0 51.75,48.50 Z" />
+    </group>
+</vector>

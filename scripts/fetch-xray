@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+out=$1
+tag=v26.11.26
+sha=7d428665a2c56f6f9beefe3b18e785af1100cc0dc1da39fbfc0691bff7526859
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/shadowicbm/$tag/libv2ray.aar"
+valid() { [[ -f "$1" ]] && echo "$sha  $1" | sha256sum -c - --status; }
+mkdir -p "$(dirname "$out")" "$(dirname "$cache")"
+if valid "$out"; then exit 0; fi
+if ! valid "$cache"; then
+    tmp=$(mktemp "$cache.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    curl --fail --location --retry 2 --connect-timeout 15 --max-time 240 -o "$tmp" \
+        "https://github.com/2dust/AndroidLibXrayLite/releases/download/$tag/libv2ray.aar"
+    echo "$sha  $tmp" | sha256sum -c -
+    mv "$tmp" "$cache"
+fi
+install -m 0644 "$cache" "$out"

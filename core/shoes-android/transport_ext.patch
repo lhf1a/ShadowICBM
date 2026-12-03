@@ -1,0 +1,1239 @@
+diff --git a/src/certificates/mod.rs b/src/certificates/mod.rs
+index eb2836d..4e3cab4 100644
+--- a/src/certificates/mod.rs
++++ b/src/certificates/mod.rs
+@@ -523,6 +523,8 @@ fn visit_proxy(protocol: &mut ServerProxyConfig, visitor: &mut Visitor<'_>) -> i
+             }
+         }
+         ServerProxyConfig::SudokuMask(target) => visit_proxy(&mut target.protocol, visitor)?,
++        ServerProxyConfig::HttpUpgrade(target) => visit_proxy(&mut target.protocol, visitor)?,
++        ServerProxyConfig::Grpc(target) => visit_proxy(&mut target.protocol, visitor)?,
+         ServerProxyConfig::Xhttp(target) => visit_proxy(&mut target.protocol, visitor)?,
+         _ => {}
+     }
+@@ -592,6 +594,12 @@ fn visit_resolved_proxy(
+         crate::config::ResolvedServerProxyConfig::SudokuMask(target) => {
+             visit_resolved_proxy(&mut target.protocol, visitor)?
+         }
++        crate::config::ResolvedServerProxyConfig::HttpUpgrade(target) => {
++            visit_resolved_proxy(&mut target.protocol, visitor)?
++        }
++        crate::config::ResolvedServerProxyConfig::Grpc(target) => {
++            visit_resolved_proxy(&mut target.protocol, visitor)?
++        }
+         crate::config::ResolvedServerProxyConfig::Xhttp(target) => {
+             visit_resolved_proxy(&mut target.protocol, visitor)?
+         }
+diff --git a/src/config/client_visit.rs b/src/config/client_visit.rs
+index a92dffa..5a8724c 100644
+--- a/src/config/client_visit.rs
++++ b/src/config/client_visit.rs
+@@ -193,6 +193,12 @@ fn visit_protocol(protocol: &mut ServerProxyConfig, visitor: &mut Visitor<'_>) -
+         ServerProxyConfig::SudokuMask(config) => {
+             visit_protocol(&mut config.protocol, visitor)?;
+         }
++        ServerProxyConfig::HttpUpgrade(config) => {
++            visit_protocol(&mut config.protocol, visitor)?;
++        }
++        ServerProxyConfig::Grpc(config) => {
++            visit_protocol(&mut config.protocol, visitor)?;
++        }
+         ServerProxyConfig::Xhttp(config) => visit_protocol(&mut config.protocol, visitor)?,
+         _ => {}
+     }
+diff --git a/src/config/fake_dns.rs b/src/config/fake_dns.rs
+index 33b6ab4..0299637 100644
+--- a/src/config/fake_dns.rs
++++ b/src/config/fake_dns.rs
+@@ -162,6 +162,8 @@ fn protocol(ranges: &[IpNetwork], config: &ResolvedServerProxyConfig) -> io::Res
+             }
+         }
+         ResolvedServerProxyConfig::SudokuMask(config) => protocol(ranges, &config.protocol)?,
++        ResolvedServerProxyConfig::HttpUpgrade(config) => protocol(ranges, &config.protocol)?,
++        ResolvedServerProxyConfig::Grpc(config) => protocol(ranges, &config.protocol)?,
+         ResolvedServerProxyConfig::Xhttp(config) => protocol(ranges, &config.protocol)?,
+         _ => {}
+     }
+diff --git a/src/config/lower.rs b/src/config/lower.rs
+index 0c923e1..92c1f36 100644
+--- a/src/config/lower.rs
++++ b/src/config/lower.rs
+@@ -35,9 +35,31 @@ fn client_protocol(
+                 protocol: Box::new(client_protocol(*config.protocol, None)),
+             })
+         }
++        ClientProxyConfig::HttpUpgrade(config) => {
++            ResolvedClientProxyConfig::HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig {
++                path: config.path,
++                host: config.host,
++                protocol: Box::new(client_protocol(*config.protocol, None)),
++            })
++        }
++        ClientProxyConfig::Grpc(config) => {
++            ResolvedClientProxyConfig::Grpc(crate::grpc::GrpcConfig {
++                service_name: config.service_name,
++                authority: config.authority,
++                mode: config.mode,
++                protocol: Box::new(client_protocol(*config.protocol, None)),
++            })
++        }
+         ClientProxyConfig::Direct => ResolvedClientProxyConfig::Direct,
+         ClientProxyConfig::Hysteria2(config) => ResolvedClientProxyConfig::Hysteria2(config),
+         ClientProxyConfig::Tuic(config) => ResolvedClientProxyConfig::Tuic(config),
++        ClientProxyConfig::Juicity(config) => ResolvedClientProxyConfig::Juicity(config),
++        ClientProxyConfig::Http3(config) => ResolvedClientProxyConfig::Http3(config),
++        ClientProxyConfig::Masque(config) => ResolvedClientProxyConfig::Masque(config),
++        ClientProxyConfig::Hysteria1(config) => ResolvedClientProxyConfig::Hysteria1(config),
++        ClientProxyConfig::Relay(config) => ResolvedClientProxyConfig::Relay(config),
++        ClientProxyConfig::Brook(config) => ResolvedClientProxyConfig::Brook(config),
++        ClientProxyConfig::Ssr(config) => ResolvedClientProxyConfig::Ssr(config),
+         ClientProxyConfig::Wireguard(config) => {
+             ResolvedClientProxyConfig::Wireguard(Box::new(ResolvedWireguardClientConfig {
+                 settings: super::types::wireguard::WireguardClientRecord {
+diff --git a/src/config/pem.rs b/src/config/pem.rs
+index e7a06ae..d140b59 100644
+--- a/src/config/pem.rs
++++ b/src/config/pem.rs
+@@ -409,6 +409,12 @@ fn gather_pem_file_paths_from_server_proxy(
+         ServerProxyConfig::SudokuMask(config) => {
+             gather_pem_file_paths_from_server_proxy(&mut config.protocol, visitor)?;
+         }
++        ServerProxyConfig::HttpUpgrade(config) => {
++            gather_pem_file_paths_from_server_proxy(&mut config.protocol, visitor)?;
++        }
++        ServerProxyConfig::Grpc(config) => {
++            gather_pem_file_paths_from_server_proxy(&mut config.protocol, visitor)?;
++        }
+         ServerProxyConfig::Xhttp(config) => {
+             gather_pem_file_paths_from_server_proxy(&mut config.protocol, visitor)?;
+         }
+@@ -517,6 +523,12 @@ fn gather_pem_file_paths_from_client_proxy(
+         ClientProxyConfig::SudokuMask(config) => {
+             gather_pem_file_paths_from_client_proxy(&mut config.protocol, visitor);
+         }
++        ClientProxyConfig::HttpUpgrade(config) => {
++            gather_pem_file_paths_from_client_proxy(&mut config.protocol, visitor);
++        }
++        ClientProxyConfig::Grpc(config) => {
++            gather_pem_file_paths_from_client_proxy(&mut config.protocol, visitor);
++        }
+         ClientProxyConfig::Xhttp(config) => {
+             gather_pem_file_paths_from_client_proxy(&mut config.protocol, visitor);
+         }
+diff --git a/src/config/resolved_visit.rs b/src/config/resolved_visit.rs
+index 8963518..177ccee 100644
+--- a/src/config/resolved_visit.rs
++++ b/src/config/resolved_visit.rs
+@@ -56,6 +56,8 @@ fn protocol_rules(protocol: &ServerProxyConfig) -> Box<dyn Iterator<Item = &Rule
+             );
+         }
+         ServerProxyConfig::SudokuMask(config) => return protocol_rules(&config.protocol),
++        ServerProxyConfig::HttpUpgrade(config) => return protocol_rules(&config.protocol),
++        ServerProxyConfig::Grpc(config) => return protocol_rules(&config.protocol),
+         ServerProxyConfig::Xhttp(config) => return protocol_rules(&config.protocol),
+         _ => {}
+     }
+@@ -159,6 +161,12 @@ fn visit_protocol(protocol: &mut ServerProxyConfig, visitor: &mut Visitor<'_>) -
+         ServerProxyConfig::SudokuMask(config) => {
+             visit_protocol(&mut config.protocol, visitor)?;
+         }
++        ServerProxyConfig::HttpUpgrade(config) => {
++            visit_protocol(&mut config.protocol, visitor)?;
++        }
++        ServerProxyConfig::Grpc(config) => {
++            visit_protocol(&mut config.protocol, visitor)?;
++        }
+         ServerProxyConfig::Xhttp(config) => visit_protocol(&mut config.protocol, visitor)?,
+         _ => {}
+     }
+diff --git a/src/config/rule_visit.rs b/src/config/rule_visit.rs
+index d87c7ce..8cc8077 100644
+--- a/src/config/rule_visit.rs
++++ b/src/config/rule_visit.rs
+@@ -57,6 +57,12 @@ fn protocol(
+         ServerProxyConfig::SudokuMask(config) => {
+             self::protocol(&mut config.protocol, visitor, group)?
+         }
++        ServerProxyConfig::HttpUpgrade(config) => {
++            self::protocol(&mut config.protocol, visitor, group)?
++        }
++        ServerProxyConfig::Grpc(config) => {
++            self::protocol(&mut config.protocol, visitor, group)?
++        }
+         ServerProxyConfig::Xhttp(config) => self::protocol(&mut config.protocol, visitor, group)?,
+         _ => {}
+     }
+diff --git a/src/config/test_support.rs b/src/config/test_support.rs
+index b1eca2c..0760871 100644
+--- a/src/config/test_support.rs
++++ b/src/config/test_support.rs
+@@ -130,6 +130,19 @@ impl Inline for ResolvedServerProxyConfig {
+                     protocol: Box::new(Self::inline(*config.protocol)),
+                 })
+             }
++            ServerProxyConfig::HttpUpgrade(config) => {
++                Self::HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig {
++                    path: config.path,
++                    host: config.host,
++                    protocol: Box::new(Self::inline(*config.protocol)),
++                })
++            }
++            ServerProxyConfig::Grpc(config) => Self::Grpc(crate::grpc::GrpcConfig {
++                service_name: config.service_name,
++                authority: config.authority,
++                mode: config.mode,
++                protocol: Box::new(Self::inline(*config.protocol)),
++            }),
+             ServerProxyConfig::Wireguard(config) => {
+                 Self::Wireguard(Box::new(ResolvedWireguardServerConfig {
+                     wireguard_name: config.wireguard_name,
+@@ -258,6 +271,13 @@ impl Inline for ResolvedServerProxyConfig {
+                 password,
+                 zero_rtt_handshake,
+             },
++            ServerProxyConfig::Juicity(config) => Self::Juicity(config),
++            ServerProxyConfig::Http3(config) => Self::Http3(config),
++            ServerProxyConfig::Masque(config) => Self::Masque(config),
++            ServerProxyConfig::Hysteria1(config) => Self::Hysteria1(config),
++            ServerProxyConfig::Relay(config) => Self::Relay(config),
++            ServerProxyConfig::Brook(config) => Self::Brook(config),
++            ServerProxyConfig::Ssr(config) => Self::Ssr(config),
+             ServerProxyConfig::Mixed {
+                 username,
+                 password,
+diff --git a/src/config/types/client.rs b/src/config/types/client.rs
+index 6eaad55..2464b22 100644
+--- a/src/config/types/client.rs
++++ b/src/config/types/client.rs
+@@ -430,12 +430,23 @@ pub enum HttpVersion {
+ pub enum ClientProxyConfig {
+     #[serde(rename = "sudoku_mask")]
+     SudokuMask(crate::sudoku_mask::SudokuMaskConfig<ClientProxyConfig>),
++    HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig<ClientProxyConfig>),
++    Grpc(crate::grpc::GrpcConfig<ClientProxyConfig>),
+     Direct,
+     Wireguard(Box<super::wireguard::WireguardClientConfig>),
+     #[serde(alias = "hy2")]
+     Hysteria2(super::quic_client::Hysteria2ClientConfig),
+     #[serde(alias = "tuicv5")]
+     Tuic(super::quic_client::TuicClientConfig),
++    Juicity(crate::juicity::JuicityClientConfig),
++    Http3(crate::http3_proxy::Http3ClientConfig),
++    Masque(crate::masque::MasqueClientConfig),
++    #[serde(alias = "hysteria")]
++    Hysteria1(crate::hysteria1::Hysteria1ClientConfig),
++    Relay(crate::relay::RelayConfig),
++    Brook(crate::brook::BrookConfig),
++    #[serde(alias = "shadowsocksr")]
++    Ssr(crate::ssr::SsrConfig),
+     Http {
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         username: Option<String>,
+@@ -602,7 +613,15 @@ fn default_anytls_idle_secs() -> u32 {
+ 
+ impl ClientProxyConfig {
+     pub fn is_native_quic(&self) -> bool {
+-        matches!(self, Self::Hysteria2(_) | Self::Tuic(_))
++        matches!(
++            self,
++            Self::Hysteria2(_)
++                | Self::Tuic(_)
++                | Self::Juicity(_)
++                | Self::Http3(_)
++                | Self::Masque(_)
++                | Self::Hysteria1(_)
++        )
+     }
+ 
+     pub fn is_wireguard(&self) -> bool {
+@@ -617,10 +636,19 @@ impl ClientProxyConfig {
+     pub fn protocol_name(&self) -> &str {
+         match self {
+             ClientProxyConfig::SudokuMask(_) => "Sudoku mask",
++            ClientProxyConfig::HttpUpgrade(_) => "HTTPUpgrade",
++            ClientProxyConfig::Grpc(_) => "gRPC",
+             ClientProxyConfig::Direct => "Direct",
+             ClientProxyConfig::Wireguard(_) => "WireGuard",
+             ClientProxyConfig::Hysteria2(_) => "Hysteria2",
+             ClientProxyConfig::Tuic(_) => "TUIC",
++            ClientProxyConfig::Juicity(_) => "Juicity",
++            ClientProxyConfig::Http3(_) => "HTTP/3",
++            ClientProxyConfig::Masque(_) => "MASQUE",
++            ClientProxyConfig::Hysteria1(_) => "Hysteria",
++            ClientProxyConfig::Relay(_) => "Relay",
++            ClientProxyConfig::Brook(_) => "Brook",
++            ClientProxyConfig::Ssr(_) => "ShadowsocksR",
+             ClientProxyConfig::Http { .. } => "HTTP",
+             ClientProxyConfig::Socks { .. } => "SOCKS5",
+             ClientProxyConfig::Shadowsocks { .. } => "Shadowsocks",
+@@ -703,10 +731,21 @@ pub type WebsocketClientConfig = WebsocketClientRecord<ClientProxyConfig>;
+ pub enum ResolvedClientProxyConfig {
+     #[serde(rename = "sudoku_mask")]
+     SudokuMask(crate::sudoku_mask::SudokuMaskConfig<ResolvedClientProxyConfig>),
++    HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig<ResolvedClientProxyConfig>),
++    Grpc(crate::grpc::GrpcConfig<ResolvedClientProxyConfig>),
+     Direct,
+     Wireguard(Box<crate::config::resolved::ResolvedWireguardClientConfig>),
+     Hysteria2(super::quic_client::Hysteria2ClientConfig),
+     Tuic(super::quic_client::TuicClientConfig),
++    Juicity(crate::juicity::JuicityClientConfig),
++    Http3(crate::http3_proxy::Http3ClientConfig),
++    Masque(crate::masque::MasqueClientConfig),
++    #[serde(alias = "hysteria")]
++    Hysteria1(crate::hysteria1::Hysteria1ClientConfig),
++    Relay(crate::relay::RelayConfig),
++    Brook(crate::brook::BrookConfig),
++    #[serde(alias = "shadowsocksr")]
++    Ssr(crate::ssr::SsrConfig),
+     Http {
+         #[serde(skip_serializing_if = "Option::is_none")]
+         username: Option<String>,
+@@ -810,7 +849,15 @@ pub enum ResolvedClientProxyConfig {
+ 
+ impl ResolvedClientProxyConfig {
+     pub fn is_native_quic(&self) -> bool {
+-        matches!(self, Self::Hysteria2(_) | Self::Tuic(_))
++        matches!(
++            self,
++            Self::Hysteria2(_)
++                | Self::Tuic(_)
++                | Self::Juicity(_)
++                | Self::Http3(_)
++                | Self::Masque(_)
++                | Self::Hysteria1(_)
++        )
+     }
+ 
+     pub fn is_wireguard(&self) -> bool {
+@@ -825,10 +872,19 @@ impl ResolvedClientProxyConfig {
+     pub fn protocol_name(&self) -> &str {
+         match self {
+             ResolvedClientProxyConfig::SudokuMask(_) => "Sudoku mask",
++            ResolvedClientProxyConfig::HttpUpgrade(_) => "HTTPUpgrade",
++            ResolvedClientProxyConfig::Grpc(_) => "gRPC",
+             ResolvedClientProxyConfig::Direct => "Direct",
+             ResolvedClientProxyConfig::Wireguard(_) => "WireGuard",
+             ResolvedClientProxyConfig::Hysteria2(_) => "Hysteria2",
+             ResolvedClientProxyConfig::Tuic(_) => "TUIC",
++            ResolvedClientProxyConfig::Juicity(_) => "Juicity",
++            ResolvedClientProxyConfig::Http3(_) => "HTTP/3",
++            ResolvedClientProxyConfig::Masque(_) => "MASQUE",
++            ResolvedClientProxyConfig::Hysteria1(_) => "Hysteria",
++            ResolvedClientProxyConfig::Relay(_) => "Relay",
++            ResolvedClientProxyConfig::Brook(_) => "Brook",
++            ResolvedClientProxyConfig::Ssr(_) => "ShadowsocksR",
+             ResolvedClientProxyConfig::Http { .. } => "HTTP",
+             ResolvedClientProxyConfig::Socks { .. } => "SOCKS5",
+             ResolvedClientProxyConfig::Shadowsocks { .. } => "Shadowsocks",
+diff --git a/src/config/types/server.rs b/src/config/types/server.rs
+index a6c2de0..d30cb53 100644
+--- a/src/config/types/server.rs
++++ b/src/config/types/server.rs
+@@ -733,6 +733,8 @@ impl WebsocketPingType {
+ pub enum ServerProxyConfig {
+     #[serde(rename = "sudoku_mask")]
+     SudokuMask(crate::sudoku_mask::SudokuMaskConfig<ServerProxyConfig>),
++    HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig<ServerProxyConfig>),
++    Grpc(crate::grpc::GrpcConfig<ServerProxyConfig>),
+     Wireguard(Box<super::wireguard::WireguardServerConfig>),
+     #[serde(alias = "splithttp")]
+     Xhttp(super::xhttp::XhttpServerConfig),
+@@ -864,6 +866,15 @@ pub enum ServerProxyConfig {
+         #[serde(default)]
+         zero_rtt_handshake: bool,
+     },
++    Juicity(crate::juicity::JuicityServerConfig),
++    Http3(crate::http3_proxy::Http3ServerConfig),
++    Masque(crate::masque::MasqueServerConfig),
++    #[serde(alias = "hysteria")]
++    Hysteria1(crate::hysteria1::Hysteria1ServerConfig),
++    Relay(crate::relay::RelayConfig),
++    Brook(crate::brook::BrookConfig),
++    #[serde(alias = "shadowsocksr")]
++    Ssr(crate::ssr::SsrConfig),
+     /// Mixed HTTP+SOCKS5 server (auto-detects protocol from first byte)
+     /// Similar to mihomo's mixed-port feature.
+     #[serde(alias = "http+socks", alias = "socks+http")]
+@@ -900,6 +911,8 @@ impl std::fmt::Display for ServerProxyConfig {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         match self {
+             Self::SudokuMask(config) => write!(f, "Sudoku mask ({})", config.protocol),
++            Self::HttpUpgrade(config) => write!(f, "HTTPUpgrade ({})", config.protocol),
++            Self::Grpc(config) => write!(f, "gRPC ({})", config.protocol),
+             Self::Wireguard(_) => write!(f, "WireGuard"),
+             Self::Http { .. } => write!(f, "HTTP"),
+             Self::Socks { .. } => write!(f, "SOCKS"),
+@@ -941,6 +954,13 @@ impl std::fmt::Display for ServerProxyConfig {
+             Self::PortForward { .. } => write!(f, "Portforward"),
+             Self::Hysteria2 { .. } => write!(f, "Hysteria2"),
+             Self::TuicV5 { .. } => write!(f, "TuicV5"),
++            Self::Juicity(_) => write!(f, "Juicity"),
++            Self::Http3(_) => write!(f, "HTTP/3"),
++            Self::Masque(_) => write!(f, "MASQUE"),
++            Self::Hysteria1(_) => write!(f, "Hysteria"),
++            Self::Relay(_) => write!(f, "Relay"),
++            Self::Brook(_) => write!(f, "Brook"),
++            Self::Ssr(_) => write!(f, "ShadowsocksR"),
+             Self::Mixed { .. } => write!(f, "Mixed (HTTP+SOCKS5)"),
+             Self::Anytls { .. } => write!(f, "AnyTLS"),
+             Self::Naiveproxy { .. } => write!(f, "NaiveProxy"),
+@@ -953,6 +973,8 @@ impl std::fmt::Display for ServerProxyConfig {
+ pub enum ResolvedServerProxyConfig {
+     #[serde(rename = "sudoku_mask")]
+     SudokuMask(crate::sudoku_mask::SudokuMaskConfig<ResolvedServerProxyConfig>),
++    HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig<ResolvedServerProxyConfig>),
++    Grpc(crate::grpc::GrpcConfig<ResolvedServerProxyConfig>),
+     Wireguard(Box<crate::config::resolved::ResolvedWireguardServerConfig>),
+     Xhttp(crate::config::resolved::ResolvedXhttpServerConfig),
+     Http {
+@@ -1034,6 +1056,15 @@ pub enum ResolvedServerProxyConfig {
+         password: String,
+         zero_rtt_handshake: bool,
+     },
++    Juicity(crate::juicity::JuicityServerConfig),
++    Http3(crate::http3_proxy::Http3ServerConfig),
++    Masque(crate::masque::MasqueServerConfig),
++    #[serde(alias = "hysteria")]
++    Hysteria1(crate::hysteria1::Hysteria1ServerConfig),
++    Relay(crate::relay::RelayConfig),
++    Brook(crate::brook::BrookConfig),
++    #[serde(alias = "shadowsocksr")]
++    Ssr(crate::ssr::SsrConfig),
+     Mixed {
+         #[serde(skip_serializing_if = "Option::is_none")]
+         username: Option<String>,
+@@ -1054,6 +1085,8 @@ impl std::fmt::Display for ResolvedServerProxyConfig {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         match self {
+             Self::SudokuMask(config) => write!(f, "Sudoku mask ({})", config.protocol),
++            Self::HttpUpgrade(config) => write!(f, "HTTPUpgrade ({})", config.protocol),
++            Self::Grpc(config) => write!(f, "gRPC ({})", config.protocol),
+             Self::Wireguard(_) => write!(f, "WireGuard"),
+             Self::Http { .. } => write!(f, "HTTP"),
+             Self::Socks { .. } => write!(f, "SOCKS"),
+@@ -1095,6 +1128,13 @@ impl std::fmt::Display for ResolvedServerProxyConfig {
+             Self::PortForward { .. } => write!(f, "Portforward"),
+             Self::Hysteria2 { .. } => write!(f, "Hysteria2"),
+             Self::TuicV5 { .. } => write!(f, "TuicV5"),
++            Self::Juicity(_) => write!(f, "Juicity"),
++            Self::Http3(_) => write!(f, "HTTP/3"),
++            Self::Masque(_) => write!(f, "MASQUE"),
++            Self::Hysteria1(_) => write!(f, "Hysteria"),
++            Self::Relay(_) => write!(f, "Relay"),
++            Self::Brook(_) => write!(f, "Brook"),
++            Self::Ssr(_) => write!(f, "ShadowsocksR"),
+             Self::Mixed { .. } => write!(f, "Mixed (HTTP+SOCKS5)"),
+             Self::Anytls { .. } => write!(f, "AnyTLS"),
+             Self::Naiveproxy { .. } => write!(f, "NaiveProxy"),
+diff --git a/src/config/types/xhttp.rs b/src/config/types/xhttp.rs
+index 5b7f5a5..9491375 100644
+--- a/src/config/types/xhttp.rs
++++ b/src/config/types/xhttp.rs
+@@ -531,6 +531,12 @@ pub(crate) fn contains_resolved_server(
+         crate::config::ResolvedServerProxyConfig::SudokuMask(config) => {
+             contains_resolved_server(&config.protocol)
+         }
++        crate::config::ResolvedServerProxyConfig::HttpUpgrade(config) => {
++            contains_resolved_server(&config.protocol)
++        }
++        crate::config::ResolvedServerProxyConfig::Grpc(config) => {
++            contains_resolved_server(&config.protocol)
++        }
+         crate::config::ResolvedServerProxyConfig::Xhttp(_) => true,
+         crate::config::ResolvedServerProxyConfig::Tls {
+             tls_targets,
+@@ -562,6 +568,8 @@ pub(crate) fn contains_resolved_server(
+ pub(crate) fn contains_server(protocol: &ServerProxyConfig) -> bool {
+     match protocol {
+         ServerProxyConfig::SudokuMask(config) => contains_server(&config.protocol),
++        ServerProxyConfig::HttpUpgrade(config) => contains_server(&config.protocol),
++        ServerProxyConfig::Grpc(config) => contains_server(&config.protocol),
+         ServerProxyConfig::Xhttp(_) => true,
+         ServerProxyConfig::Tls {
+             tls_targets,
+diff --git a/src/config/validate.rs b/src/config/validate.rs
+index 68dc6ef..fc4da69 100644
+--- a/src/config/validate.rs
++++ b/src/config/validate.rs
+@@ -1402,6 +1402,8 @@ pub(super) fn source_contains_xhttp(protocol: &ClientProxyConfig) -> bool {
+         | ClientProxyConfig::ShadowTls { protocol, .. } => source_contains_xhttp(protocol),
+         ClientProxyConfig::Websocket(config) => source_contains_xhttp(&config.protocol),
+         ClientProxyConfig::SudokuMask(config) => source_contains_xhttp(&config.protocol),
++        ClientProxyConfig::HttpUpgrade(config) => source_contains_xhttp(&config.protocol),
++        ClientProxyConfig::Grpc(config) => source_contains_xhttp(&config.protocol),
+         _ => false,
+     }
+ }
+@@ -1583,6 +1585,8 @@ pub(crate) fn validate_resolved_client_vision_protocol(
+ fn validate_client_proxy_structure(config: &ClientProxyConfig) -> std::io::Result<()> {
+     let inner = match config {
+         ClientProxyConfig::SudokuMask(config) => Some(config.protocol.as_ref()),
++        ClientProxyConfig::HttpUpgrade(config) => Some(config.protocol.as_ref()),
++        ClientProxyConfig::Grpc(config) => Some(config.protocol.as_ref()),
+         ClientProxyConfig::Tls(tls_config) => {
+             tls_config
+                 .key_exchange_groups
+@@ -1675,6 +1679,14 @@ pub(super) fn resolve_client_config(
+     }
+ 
+     if let Some(ref mut quic_config) = client_config.quic_settings {
++        if matches!(client_config.protocol, ClientProxyConfig::Masque(_))
++            && quic_config.cert.is_none()
++            && let Some(raw_key) = quic_config.key.as_deref()
++        {
++            let (cert_pem, key_pem) = crate::masque::ensure_client_cert_for_key(raw_key)?;
++            quic_config.cert = Some(cert_pem);
++            quic_config.key = Some(key_pem);
++        }
+         if client_config.transport != Transport::Quic {
+             return Err(std::io::Error::new(
+                 std::io::ErrorKind::InvalidInput,
+@@ -1738,6 +1750,35 @@ fn validate_client_proxy_config(
+             config.prepare()?;
+             validate_client_proxy_config(&mut config.protocol, named_pems, default_sni)?;
+         }
++        ClientProxyConfig::HttpUpgrade(config) => {
++            config.validate()?;
++            validate_client_proxy_config(&mut config.protocol, named_pems, None)?;
++        }
++        ClientProxyConfig::Grpc(config) => {
++            config.validate()?;
++            validate_client_proxy_config(&mut config.protocol, named_pems, None)?;
++        }
++        ClientProxyConfig::Relay(config) => {
++            config.validate()?;
++        }
++        ClientProxyConfig::Juicity(config) => {
++            config.validate()?;
++        }
++        ClientProxyConfig::Http3(config) => {
++            config.validate()?;
++        }
++        ClientProxyConfig::Masque(config) => {
++            config.validate()?;
++        }
++        ClientProxyConfig::Hysteria1(config) => {
++            config.validate()?;
++        }
++        ClientProxyConfig::Brook(config) => {
++            config.validate()?;
++        }
++        ClientProxyConfig::Ssr(config) => {
++            config.validate()?;
++        }
+         ClientProxyConfig::Shadowsocks { config, .. } => config.validate_keys()?,
+         ClientProxyConfig::Vmess {
+             user_id, cipher, ..
+@@ -2048,12 +2089,32 @@ fn validate_server_proxy_scalars(
+         ServerProxyConfig::SudokuMask(config) => {
+             config.prepare()?;
+         }
++        ServerProxyConfig::HttpUpgrade(config) => {
++            config.validate()?;
++        }
++        ServerProxyConfig::Grpc(config) => {
++            config.validate()?;
++        }
+         ServerProxyConfig::Wireguard(_) => {
+             return Err(super::types::wireguard::invalid(
+                 "WireGuard requires a top-level server protocol",
+             ));
+         }
+-        ServerProxyConfig::Hysteria2 { .. } | ServerProxyConfig::TuicV5 { .. }
++        ServerProxyConfig::Relay(config) => {
++            config.validate()?;
++        }
++        ServerProxyConfig::Brook(config) => {
++            config.validate()?;
++        }
++        ServerProxyConfig::Ssr(config) => {
++            config.validate()?;
++        }
++        ServerProxyConfig::Hysteria2 { .. }
++        | ServerProxyConfig::TuicV5 { .. }
++        | ServerProxyConfig::Juicity(_)
++        | ServerProxyConfig::Http3(_)
++        | ServerProxyConfig::Masque(_)
++        | ServerProxyConfig::Hysteria1(_)
+             if context != ServerProtocolContext::Quic =>
+         {
+             return Err(std::io::Error::new(
+@@ -2116,6 +2177,15 @@ fn validate_server_proxy_scalars(
+         ServerProxyConfig::TuicV5 { uuid, .. } => {
+             parse_uuid(uuid)?;
+         }
++        ServerProxyConfig::Juicity(config) => {
++            config.validate()?;
++        }
++        ServerProxyConfig::Masque(config) => {
++            config.validate()?;
++        }
++        ServerProxyConfig::Hysteria1(config) => {
++            config.validate()?;
++        }
+         ServerProxyConfig::Trojan { shadowsocks, .. } => {
+             if matches!(shadowsocks, Some(ShadowsocksConfig::Aead2022 { .. })) {
+                 return Err(std::io::Error::new(
+@@ -2170,6 +2240,37 @@ fn resolve_server_proxy_config(
+                 protocol,
+             })
+         }
++        ServerProxyConfig::HttpUpgrade(config) => {
++            let protocol = Box::new(resolve_server_proxy_config(
++                *config.protocol,
++                groups,
++                rules,
++                pems,
++                limits,
++                ServerProtocolContext::Stream,
++            )?);
++            ResolvedServerProxyConfig::HttpUpgrade(crate::httpupgrade::HttpUpgradeConfig {
++                path: config.path,
++                host: config.host,
++                protocol,
++            })
++        }
++        ServerProxyConfig::Grpc(config) => {
++            let protocol = Box::new(resolve_server_proxy_config(
++                *config.protocol,
++                groups,
++                rules,
++                pems,
++                limits,
++                ServerProtocolContext::Stream,
++            )?);
++            ResolvedServerProxyConfig::Grpc(crate::grpc::GrpcConfig {
++                service_name: config.service_name,
++                authority: config.authority,
++                mode: config.mode,
++                protocol,
++            })
++        }
+         ServerProxyConfig::Xhttp(config) => {
+             let protocol = Box::new(resolve_server_proxy_config(
+                 *config.protocol,
+@@ -2488,6 +2589,13 @@ fn resolve_server_proxy_config(
+             password,
+             zero_rtt_handshake,
+         },
++        ServerProxyConfig::Juicity(config) => ResolvedServerProxyConfig::Juicity(config),
++        ServerProxyConfig::Http3(config) => ResolvedServerProxyConfig::Http3(config),
++        ServerProxyConfig::Masque(config) => ResolvedServerProxyConfig::Masque(config),
++        ServerProxyConfig::Hysteria1(config) => ResolvedServerProxyConfig::Hysteria1(config),
++        ServerProxyConfig::Relay(config) => ResolvedServerProxyConfig::Relay(config),
++        ServerProxyConfig::Brook(config) => ResolvedServerProxyConfig::Brook(config),
++        ServerProxyConfig::Ssr(config) => ResolvedServerProxyConfig::Ssr(config),
+         ServerProxyConfig::Mixed {
+             username,
+             password,
+diff --git a/src/control/catalog.rs b/src/control/catalog.rs
+index 8789714..e7d0970 100644
+--- a/src/control/catalog.rs
++++ b/src/control/catalog.rs
+@@ -591,6 +591,8 @@ pub fn protocol_type(protocol: &ResolvedClientProxyConfig) -> &str {
+         | ResolvedClientProxyConfig::ShadowTls { protocol, .. } => protocol_type(protocol),
+         ResolvedClientProxyConfig::Websocket(config) => protocol_type(&config.protocol),
+         ResolvedClientProxyConfig::SudokuMask(config) => protocol_type(&config.protocol),
++        ResolvedClientProxyConfig::HttpUpgrade(config) => protocol_type(&config.protocol),
++        ResolvedClientProxyConfig::Grpc(config) => protocol_type(&config.protocol),
+         ResolvedClientProxyConfig::Xhttp(config) => protocol_type(&config.protocol),
+         ResolvedClientProxyConfig::Socks { .. } => "Socks5",
+         ResolvedClientProxyConfig::Vless { .. } => "VLESS",
+diff --git a/src/control/rules.rs b/src/control/rules.rs
+index dd84c8f..c3e5040 100644
+--- a/src/control/rules.rs
++++ b/src/control/rules.rs
+@@ -158,6 +158,18 @@ impl Builder {
+                 &format!("{scope}/sudoku_mask"),
+                 inherited,
+             ),
++            ResolvedServerProxyConfig::HttpUpgrade(config) => self.project_protocol(
++                &mut config.protocol,
++                inbound,
++                &format!("{scope}/httpupgrade"),
++                inherited,
++            ),
++            ResolvedServerProxyConfig::Grpc(config) => self.project_protocol(
++                &mut config.protocol,
++                inbound,
++                &format!("{scope}/grpc"),
++                inherited,
++            ),
+             ResolvedServerProxyConfig::Xhttp(config) => self.project_target(
+                 &mut NoneOrSome::None,
+                 &mut config.protocol,
+@@ -184,6 +196,8 @@ pub fn inbound_type(protocol: &ResolvedServerProxyConfig) -> &'static str {
+         ResolvedServerProxyConfig::Tls { .. } => "TLS",
+         ResolvedServerProxyConfig::Websocket { .. } => "WebSocket",
+         ResolvedServerProxyConfig::SudokuMask(config) => inbound_type(&config.protocol),
++        ResolvedServerProxyConfig::HttpUpgrade(_) => "HTTPUpgrade",
++        ResolvedServerProxyConfig::Grpc(_) => "gRPC",
+         ResolvedServerProxyConfig::Xhttp(_) => "XHTTP",
+         _ => "Shoes",
+     }
+diff --git a/src/lib.rs b/src/lib.rs
+index 0eb3ac1..1d957d1 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -93,6 +93,15 @@ mod socks_handler;
+ #[cfg(target_os = "linux")]
+ mod splice;
+ mod stream_reader;
++mod brook;
++mod grpc;
++mod http3_proxy;
++mod httpupgrade;
++mod hysteria1;
++mod juicity;
++mod masque;
++mod relay;
++mod ssr;
+ mod sudoku_mask;
+ mod sync_adapter;
+ mod tcp;
+diff --git a/src/quic_client/mod.rs b/src/quic_client/mod.rs
+index a0a38e2..3b37ee1 100644
+--- a/src/quic_client/mod.rs
++++ b/src/quic_client/mod.rs
+@@ -38,6 +38,10 @@ pub(crate) fn validate(config: &ClientConfig, first: bool) -> io::Result<()> {
+     match &config.protocol {
+         ClientProxyConfig::Hysteria2(settings) => settings.validate(),
+         ClientProxyConfig::Tuic(settings) => settings.validate(),
++        ClientProxyConfig::Juicity(settings) => settings.validate(),
++        ClientProxyConfig::Http3(settings) => settings.validate(),
++        ClientProxyConfig::Masque(settings) => settings.validate(),
++        ClientProxyConfig::Hysteria1(settings) => settings.validate(),
+         _ => unreachable!(),
+     }
+ }
+@@ -55,6 +59,10 @@ pub(crate) fn validate_resolved(config: &ResolvedClientConfig, first: bool) -> i
+     match &config.protocol {
+         ResolvedClientProxyConfig::Hysteria2(settings) => settings.validate(),
+         ResolvedClientProxyConfig::Tuic(settings) => settings.validate(),
++        ResolvedClientProxyConfig::Juicity(settings) => settings.validate(),
++        ResolvedClientProxyConfig::Http3(settings) => settings.validate(),
++        ResolvedClientProxyConfig::Masque(settings) => settings.validate(),
++        ResolvedClientProxyConfig::Hysteria1(settings) => settings.validate(),
+         _ => unreachable!(),
+     }
+ }
+@@ -63,6 +71,10 @@ pub(crate) fn validate_resolved(config: &ResolvedClientConfig, first: bool) -> i
+ enum Protocol {
+     Hysteria2(crate::config::quic_client::Hysteria2ClientConfig),
+     Tuic(crate::config::quic_client::TuicClientConfig),
++    Juicity(crate::juicity::JuicityClientConfig),
++    Http3(crate::http3_proxy::Http3ClientConfig),
++    Masque(crate::masque::MasqueClientConfig),
++    Hysteria1(crate::hysteria1::Hysteria1ClientConfig),
+ }
+ 
+ impl Protocol {
+@@ -70,6 +82,10 @@ impl Protocol {
+         match self {
+             Self::Hysteria2(config) => config.udp_enabled,
+             Self::Tuic(config) => config.udp_enabled,
++            Self::Juicity(config) => config.udp_enabled,
++            Self::Http3(_) => false,
++            Self::Masque(_) => true,
++            Self::Hysteria1(config) => config.udp_enabled,
+         }
+     }
+ }
+@@ -77,6 +93,7 @@ impl Protocol {
+ pub(crate) struct Client {
+     location: NetLocation,
+     protocol: Protocol,
++    resolver: Arc<dyn crate::resolver::Resolver>,
+     sessions: session::Pool,
+ }
+ 
+@@ -89,11 +106,18 @@ impl std::fmt::Debug for Client {
+ }
+ 
+ impl Client {
+-    pub fn new(config: ResolvedClientConfig) -> io::Result<Self> {
++    pub fn new(
++        config: ResolvedClientConfig,
++        resolver: Arc<dyn crate::resolver::Resolver>,
++    ) -> io::Result<Self> {
+         validate_resolved(&config, true)?;
+         let protocol = match config.protocol {
+             ResolvedClientProxyConfig::Hysteria2(config) => Protocol::Hysteria2(config),
+             ResolvedClientProxyConfig::Tuic(config) => Protocol::Tuic(config),
++            ResolvedClientProxyConfig::Juicity(config) => Protocol::Juicity(config),
++            ResolvedClientProxyConfig::Http3(config) => Protocol::Http3(config),
++            ResolvedClientProxyConfig::Masque(config) => Protocol::Masque(config),
++            ResolvedClientProxyConfig::Hysteria1(config) => Protocol::Hysteria1(config),
+             _ => {
+                 return Err(io::Error::new(
+                     io::ErrorKind::InvalidInput,
+@@ -104,6 +128,7 @@ impl Client {
+         Ok(Self {
+             location: config.address,
+             protocol,
++            resolver,
+             sessions: session::Pool::default(),
+         })
+     }
+@@ -130,6 +155,26 @@ impl ProxyConnector for Client {
+         match &self.protocol {
+             Protocol::Hysteria2(_) => hysteria2::connect(generation, target).await,
+             Protocol::Tuic(_) => tuic::connect(generation, target).await,
++            Protocol::Juicity(_) => {
++                crate::juicity::connect_tcp(generation.connection(), generation.clone(), target).await
++            }
++            Protocol::Http3(config) => {
++                let sender = generation
++                    .h3_sender
++                    .clone()
++                    .ok_or_else(|| io::Error::other("HTTP/3 session missing sender"))?;
++                crate::http3_proxy::connect_tcp(sender, generation.clone(), config, target).await
++            }
++            Protocol::Masque(_) => {
++                let masque = generation
++                    .masque
++                    .as_ref()
++                    .ok_or_else(|| io::Error::other("MASQUE session missing"))?;
++                crate::masque::connect_tcp(masque, &self.resolver, target).await
++            }
++            Protocol::Hysteria1(_) => {
++                crate::hysteria1::connect_tcp(generation.connection(), generation.clone(), target).await
++            }
+         }
+     }
+ 
+@@ -141,6 +186,34 @@ impl ProxyConnector for Client {
+         if !self.supports_udp() {
+             return Err(io::Error::new(io::ErrorKind::Unsupported, "UDP disabled"));
+         }
++        if matches!(self.protocol, Protocol::Juicity(_)) {
++            let generation = self.sessions.get(dialer, &self.protocol, false).await?;
++            let stream = crate::juicity::JuicityUdpStream::open(
++                generation.connection(),
++                generation.clone(),
++                target.location().clone(),
++            )
++            .await?;
++            return Ok(Box::new(stream));
++        }
++        if matches!(self.protocol, Protocol::Masque(_)) {
++            let generation = self.sessions.get(dialer, &self.protocol, false).await?;
++            let masque = generation
++                .masque
++                .as_ref()
++                .ok_or_else(|| io::Error::other("MASQUE session missing"))?;
++            return crate::masque::connect_udp(masque, &self.resolver, &target).await;
++        }
++        if matches!(self.protocol, Protocol::Hysteria1(_)) {
++            let generation = self.sessions.get(dialer, &self.protocol, false).await?;
++            let stream = crate::hysteria1::Hysteria1UdpStream::open(
++                generation.connection(),
++                generation.clone(),
++                target.location().clone(),
++            )
++            .await?;
++            return Ok(Box::new(stream));
++        }
+         // Allocation races can exhaust a generation after the pool checked it.
+         loop {
+             let generation = self
+diff --git a/src/quic_client/session.rs b/src/quic_client/session.rs
+index 88abe0e..ae75f46 100644
+--- a/src/quic_client/session.rs
++++ b/src/quic_client/session.rs
+@@ -119,6 +119,8 @@ pub(super) struct Generation {
+     pub registry: Arc<parking_lot::Mutex<udp::Registry>>,
+     pub dissociate: Option<tokio::sync::mpsc::Sender<tuic::Dissociate>>,
+     pub commands: Option<tuic::CommandWriter>,
++    pub h3_sender: Option<h3::client::SendRequest<h3_quinn::OpenStreams, bytes::Bytes>>,
++    pub masque: Option<crate::masque::MasqueSession>,
+     tasks: Vec<AbortOnDropHandle<()>>,
+     initialized: bool,
+     // Retains pointer-based route identities for the entire pooled lifetime.
+@@ -131,6 +133,7 @@ impl Generation {
+         let maximum = match &protocol {
+             Protocol::Hysteria2(_) => u32::MAX as u64,
+             Protocol::Tuic(_) => u16::MAX as u64,
++            Protocol::Juicity(_) | Protocol::Http3(_) | Protocol::Masque(_) | Protocol::Hysteria1(_) => 0,
+         };
+         let mut generation = Self {
+             carrier,
+@@ -139,6 +142,8 @@ impl Generation {
+             registry: Arc::new(parking_lot::Mutex::new(udp::Registry::new(maximum))),
+             dissociate: None,
+             commands: None,
++            h3_sender: None,
++            masque: None,
+             tasks: Vec::new(),
+             initialized: false,
+             _dialer: dialer,
+@@ -177,16 +182,43 @@ impl Generation {
+                     )));
+                 generation.commands = Some(commands);
+             }
++            Protocol::Juicity(config) => {
++                crate::juicity::authenticate(generation.connection(), config).await?;
++                generation.udp_enabled = config.udp_enabled;
++            }
++            Protocol::Http3(_) => {
++                let (sender, task) = crate::http3_proxy::open_session(generation.connection()).await?;
++                generation.h3_sender = Some(sender);
++                generation.tasks.push(task);
++            }
++            Protocol::Masque(config) => {
++                let fallback_authority = generation.connection().remote_address().to_string();
++                let session = crate::masque::open_session(
++                    generation.connection(),
++                    config,
++                    &fallback_authority,
++                )
++                .await?;
++                generation.masque = Some(session);
++                generation.udp_enabled = true;
++            }
++            Protocol::Hysteria1(config) => {
++                let task = crate::hysteria1::authenticate(generation.connection(), config).await?;
++                generation.tasks.push(task);
++                generation.udp_enabled = config.udp_enabled;
++            }
++        }
++        if matches!(generation.protocol, Protocol::Hysteria2(_) | Protocol::Tuic(_)) {
++            generation
++                .tasks
++                .push(AbortOnDropHandle::new(crate::network_tasks::spawn(
++                    udp::receive(
++                        generation.connection().clone(),
++                        generation.registry.clone(),
++                        matches!(generation.protocol, Protocol::Tuic(_)),
++                    ),
++                )));
+         }
+-        generation
+-            .tasks
+-            .push(AbortOnDropHandle::new(crate::network_tasks::spawn(
+-                udp::receive(
+-                    generation.connection().clone(),
+-                    generation.registry.clone(),
+-                    matches!(generation.protocol, Protocol::Tuic(_)),
+-                ),
+-            )));
+         generation.initialized = true;
+         Ok(generation)
+     }
+diff --git a/src/quic_client/udp.rs b/src/quic_client/udp.rs
+index 0c3f5e7..3bec001 100644
+--- a/src/quic_client/udp.rs
++++ b/src/quic_client/udp.rs
+@@ -275,6 +275,12 @@ impl AsyncWriteMessage for Association {
+             Protocol::Tuic(_) => {
+                 tuic::encode(self.id, self.packet, &self.target, data, max_packet_size)?
+             }
++            Protocol::Juicity(_) | Protocol::Http3(_) | Protocol::Masque(_) | Protocol::Hysteria1(_) => {
++                return Poll::Ready(Err(io::Error::new(
++                    io::ErrorKind::Unsupported,
++                    "datagram UDP association is not used by this protocol",
++                )));
++            }
+         };
+         self.packet = self.packet.wrapping_add(1);
+         if use_uni_stream {
+diff --git a/src/quic_server.rs b/src/quic_server.rs
+index d148087..1ba1c2b 100644
+--- a/src/quic_server.rs
++++ b/src/quic_server.rs
+@@ -193,8 +193,17 @@ pub async fn start_quic_servers(
+         processed_ca_certs.push(cert.as_bytes().to_vec());
+     }
+ 
+-    let alpn_protocols = if matches!(protocol, ResolvedServerProxyConfig::Xhttp(_))
++    let alpn_protocols = if matches!(protocol, ResolvedServerProxyConfig::Hysteria1(_))
+         && alpn_protocols.is_unspecified()
++    {
++        vec!["hysteria".to_owned()]
++    } else if matches!(
++        protocol,
++        ResolvedServerProxyConfig::Xhttp(_)
++            | ResolvedServerProxyConfig::Juicity(_)
++            | ResolvedServerProxyConfig::Http3(_)
++            | ResolvedServerProxyConfig::Masque(_)
++    ) && alpn_protocols.is_unspecified()
+     {
+         vec!["h3".to_owned()]
+     } else {
+@@ -339,6 +348,82 @@ pub async fn start_quic_servers(
+                 collect_started_listeners(&mut handles, result).await?;
+             }
+         }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Juicity(config) => {
++            let uuid_bytes = *uuid::Uuid::parse_str(&config.uuid)
++                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid Juicity UUID"))
++                ?.as_bytes();
++            let password: Arc<str> = config.password.into();
++            for bind_address in bind_addresses.into_iter() {
++                let result = crate::juicity::start_juicity_server(
++                    bind_address,
++                    quic_server_config.clone(),
++                    uuid_bytes,
++                    password.clone(),
++                    client_proxy_selector.clone(),
++                    resolver.clone(),
++                    num_endpoints,
++                )
++                .await;
++                collect_started_listeners(&mut handles, result).await?;
++            }
++        }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Http3(config) => {
++            for bind_address in bind_addresses.into_iter() {
++                let result = crate::http3_proxy::start_http3_server(
++                    bind_address,
++                    quic_server_config.clone(),
++                    config.username.clone(),
++                    config.password.clone(),
++                    client_proxy_selector.clone(),
++                    resolver.clone(),
++                    num_endpoints,
++                )
++                .await;
++                collect_started_listeners(&mut handles, result).await?;
++            }
++        }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Masque(config) => {
++            for bind_address in bind_addresses.into_iter() {
++                let result = crate::masque::start_masque_server(
++                    bind_address,
++                    quic_server_config.clone(),
++                    config.clone(),
++                    client_proxy_selector.clone(),
++                    resolver.clone(),
++                    num_endpoints,
++                )
++                .await;
++                collect_started_listeners(&mut handles, result).await?;
++            }
++        }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Hysteria1(config) => {
++            for bind_address in bind_addresses.into_iter() {
++                let result = crate::hysteria1::start_hysteria1_server(
++                    bind_address,
++                    quic_server_config.clone(),
++                    config.clone(),
++                    client_proxy_selector.clone(),
++                    resolver.clone(),
++                    num_endpoints,
++                )
++                .await;
++                collect_started_listeners(&mut handles, result).await?;
++            }
++        }
++        #[cfg(not(feature = "test-servers"))]
++        ResolvedServerProxyConfig::Juicity(_)
++        | ResolvedServerProxyConfig::Http3(_)
++        | ResolvedServerProxyConfig::Masque(_)
++        | ResolvedServerProxyConfig::Hysteria1(_) => {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::Unsupported,
++                "local proxy servers are disabled in release builds",
++            ));
++        }
+         tcp_protocol => {
+             // Shares protocol state across ports without reusing an interface-specific UDP bind IP.
+             let mut handlers: HashMap<IpAddr, Arc<dyn TcpServerHandler>> = HashMap::new();
+diff --git a/src/tcp/proxy_connector_impl.rs b/src/tcp/proxy_connector_impl.rs
+index b16e11e..9dd5ebf 100644
+--- a/src/tcp/proxy_connector_impl.rs
++++ b/src/tcp/proxy_connector_impl.rs
+@@ -22,7 +22,7 @@ pub(crate) fn create_proxy_connector(
+     resolver: Arc<dyn Resolver>,
+ ) -> std::io::Result<Option<Box<dyn ProxyConnector>>> {
+     if config.protocol.is_native_quic() {
+-        return Ok(Some(Box::new(crate::quic_client::Client::new(config)?)));
++        return Ok(Some(Box::new(crate::quic_client::Client::new(config, resolver)?)));
+     }
+     Ok(ProxyConnectorImpl::from_config(config, resolver)?
+         .map(|connector| Box::new(connector) as Box<dyn ProxyConnector>))
+diff --git a/src/tcp/socket_connector_impl.rs b/src/tcp/socket_connector_impl.rs
+index 2b7f202..ad908a5 100644
+--- a/src/tcp/socket_connector_impl.rs
++++ b/src/tcp/socket_connector_impl.rs
+@@ -308,8 +308,12 @@ impl SocketConnectorImpl {
+                     config.protocol,
+                     crate::config::ResolvedClientProxyConfig::Tuic(_)
+                 );
++                let is_hy1 = matches!(
++                    config.protocol,
++                    crate::config::ResolvedClientProxyConfig::Hysteria1(_)
++                );
+                 let alpn_protocols = if (is_xhttp || is_native) && alpn_protocols.is_unspecified() {
+-                    vec!["h3".to_owned()]
++                    vec![if is_hy1 { "hysteria".to_owned() } else { "h3".to_owned() }]
+                 } else {
+                     alpn_protocols.into_vec()
+                 };
+diff --git a/src/tcp/tcp_client_handler_factory.rs b/src/tcp/tcp_client_handler_factory.rs
+index 1e2d930..ce0e68e 100644
+--- a/src/tcp/tcp_client_handler_factory.rs
++++ b/src/tcp/tcp_client_handler_factory.rs
+@@ -70,7 +70,12 @@ pub(crate) fn create_with_hop_context(
+     resolver: Arc<dyn Resolver>,
+ ) -> std::io::Result<Box<dyn TcpClientHandler>> {
+     Ok(match client_proxy_config {
+-        ResolvedClientProxyConfig::Hysteria2(_) | ResolvedClientProxyConfig::Tuic(_) => {
++        ResolvedClientProxyConfig::Hysteria2(_)
++        | ResolvedClientProxyConfig::Tuic(_)
++        | ResolvedClientProxyConfig::Juicity(_)
++        | ResolvedClientProxyConfig::Http3(_)
++        | ResolvedClientProxyConfig::Masque(_)
++        | ResolvedClientProxyConfig::Hysteria1(_) => {
+             return Err(std::io::Error::new(
+                 std::io::ErrorKind::InvalidInput,
+                 "native QUIC requires an outermost first-hop connector",
+@@ -88,6 +93,28 @@ pub(crate) fn create_with_hop_context(
+                 )?,
+             })
+         }
++        ResolvedClientProxyConfig::HttpUpgrade(config) => {
++            config.validate()?;
++            let authority = crate::http2::client::format_authority(hop_location);
++            let inner = create_with_hop_context(*config.protocol, hop_location, None, resolver)?;
++            Box::new(crate::httpupgrade::HttpUpgradeTcpClientHandler::new(
++                authority,
++                config.path,
++                config.host,
++                inner,
++            ))
++        }
++        ResolvedClientProxyConfig::Grpc(config) => {
++            config.validate()?;
++            let authority = config
++                .authority
++                .clone()
++                .filter(|a| !a.is_empty())
++                .unwrap_or_else(|| crate::http2::client::format_authority(hop_location));
++            let path = config.request_path();
++            let inner = create_with_hop_context(*config.protocol, hop_location, None, resolver)?;
++            Box::new(crate::grpc::GrpcTcpClientHandler::new(authority, path, inner))
++        }
+         ResolvedClientProxyConfig::Xhttp(_) => {
+             return Err(std::io::Error::new(
+                 std::io::ErrorKind::InvalidInput,
+@@ -126,6 +153,20 @@ pub(crate) fn create_with_hop_context(
+         ResolvedClientProxyConfig::Socks { username, password } => Box::new(
+             SocksTcpClientHandler::new(create_auth_credentials(username, password)),
+         ),
++        ResolvedClientProxyConfig::Relay(config) => {
++            Box::new(crate::relay::RelayTcpClientHandler::new(config.username, config.password))
++        }
++        ResolvedClientProxyConfig::Brook(config) => Box::new(
++            crate::brook::BrookTcpClientHandler::new(
++                config.password,
++                config.client_hkdf_info,
++                config.server_hkdf_info,
++            ),
++        ),
++        ResolvedClientProxyConfig::Ssr(config) => {
++            let default_host = crate::http2::client::format_authority(hop_location);
++            Box::new(crate::ssr::SsrTcpClientHandler::new(config, &default_host)?)
++        }
+         ResolvedClientProxyConfig::Shadowsocks {
+             config,
+             udp_enabled,
+diff --git a/src/tcp/tcp_server_handler_factory.rs b/src/tcp/tcp_server_handler_factory.rs
+index 89ba38d..21eabaf 100644
+--- a/src/tcp/tcp_server_handler_factory.rs
++++ b/src/tcp/tcp_server_handler_factory.rs
+@@ -149,6 +149,44 @@ fn create_handler(
+                 )?,
+             })
+         }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::HttpUpgrade(config) => {
++            config.validate()?;
++            let inner = create_handler(
++                *config.protocol,
++                client_proxy_selector,
++                resolver,
++                bind_ip,
++                &mut scope.child("httpupgrade".into()),
++            )?;
++            Box::new(crate::httpupgrade::HttpUpgradeTcpServerHandler::new(
++                config.path,
++                config.host,
++                inner,
++            ))
++        }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Grpc(config) => {
++            config.validate()?;
++            let inner = create_handler(
++                *config.protocol,
++                client_proxy_selector,
++                resolver,
++                bind_ip,
++                &mut scope.child("grpc".into()),
++            )?;
++            Box::new(crate::grpc::GrpcTcpServerHandler::new(
++                config.service_name,
++                inner,
++            ))
++        }
++        #[cfg(not(feature = "test-servers"))]
++        ResolvedServerProxyConfig::HttpUpgrade(_) | ResolvedServerProxyConfig::Grpc(_) => {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::Unsupported,
++                "local transport servers are disabled in release builds",
++            ));
++        }
+         ResolvedServerProxyConfig::Xhttp(config) => {
+             let service = match scope.services.xhttp.entry(scope.path.clone()) {
+                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+@@ -165,6 +203,32 @@ fn create_handler(
+                 resolver.clone(),
+             ))
+         }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Relay(config) => {
++            Box::new(crate::relay::RelayTcpServerHandler::new(config.username, config.password, client_proxy_selector.clone()))
++        }
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Brook(config) => Box::new(
++            crate::brook::BrookTcpServerHandler::new(
++                config.password,
++                config.client_hkdf_info,
++                config.server_hkdf_info,
++                client_proxy_selector.clone(),
++            ),
++        ),
++        #[cfg(feature = "test-servers")]
++        ResolvedServerProxyConfig::Ssr(config) => Box::new(
++            crate::ssr::SsrTcpServerHandler::new(config, client_proxy_selector.clone())?,
++        ),
++        #[cfg(not(feature = "test-servers"))]
++        ResolvedServerProxyConfig::Relay(_)
++        | ResolvedServerProxyConfig::Brook(_)
++        | ResolvedServerProxyConfig::Ssr(_) => {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::Unsupported,
++                "local proxy servers are disabled in release builds",
++            ));
++        }
+         ResolvedServerProxyConfig::Socks {
+             username,
+             password,
+diff --git a/src/xhttp/connector.rs b/src/xhttp/connector.rs
+index 1db3a27..b84a465 100644
+--- a/src/xhttp/connector.rs
++++ b/src/xhttp/connector.rs
+@@ -73,6 +73,8 @@ impl Security {
+ pub fn contains(config: &ResolvedClientProxyConfig) -> bool {
+     match config {
+         ResolvedClientProxyConfig::SudokuMask(config) => contains(&config.protocol),
++        ResolvedClientProxyConfig::HttpUpgrade(config) => contains(&config.protocol),
++        ResolvedClientProxyConfig::Grpc(config) => contains(&config.protocol),
+         ResolvedClientProxyConfig::Xhttp(_) => true,
+         ResolvedClientProxyConfig::Tls(tls) => contains(&tls.protocol),
+         ResolvedClientProxyConfig::Reality { protocol, .. }

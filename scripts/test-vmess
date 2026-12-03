@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${GSON_JAR:?Set GSON_JAR to a jar containing com.google.gson (2.13.2 or compatible)}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac -encoding UTF-8 --release 17 -cp "$GSON_JAR" -d "$work" \
+    app/src/main/java/dev/shadowicbm/{VmessNode,ProxyNode,NodeLinks}.java app/src/test/java/dev/shadowicbm/VmessChecks.java
+java -cp "$work:$GSON_JAR" dev.shadowicbm.VmessChecks "$work"
+for config in "$work"/*.json; do
+    xray run -test -c "$config"
+done

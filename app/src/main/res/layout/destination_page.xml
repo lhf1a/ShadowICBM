@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/destination" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="?attr/colorSurface">
+    <com.google.android.material.appbar.MaterialToolbar android:id="@+id/topbar"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp"
+        app:contentInsetStart="@dimen/page_margin" app:contentInsetEnd="@dimen/page_margin"
+        app:titleTextAppearance="?attr/textAppearanceHeadlineSmall" app:titleCentered="false" />
+    <ScrollView android:id="@+id/scroll" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:clipToPadding="false" android:fillViewport="true" android:scrollbars="vertical"
+        android:defaultFocusHighlightEnabled="false">
+        <include layout="@layout/page_sections" />
+    </ScrollView>
+</LinearLayout>

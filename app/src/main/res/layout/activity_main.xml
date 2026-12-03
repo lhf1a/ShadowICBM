@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/page" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="?attr/colorSurface">
+    <include layout="@layout/destination_page" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" />
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/navigation" android:layout_width="match_parent" android:layout_height="wrap_content"
+        app:backgroundTint="?attr/colorSurfaceContainer" app:labelVisibilityMode="labeled"
+        app:itemHorizontalTranslationEnabled="false" app:menu="@menu/navigation" />
+</LinearLayout>

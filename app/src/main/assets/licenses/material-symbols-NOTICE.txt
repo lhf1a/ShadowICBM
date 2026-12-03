@@ -1,0 +1,4 @@
+Google Material Symbols Rounded
+https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web
+The included symbols were converted from SVG to Android VectorDrawable.
+Licensed under the Apache License, Version 2.0. See material-symbols-LICENSE.txt.

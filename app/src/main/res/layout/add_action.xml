@@ -1,0 +1,8 @@
+<com.google.android.material.button.MaterialButton xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto" style="@style/Widget.Material3.Button.TextButton"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="4dp"
+    android:minHeight="58dp" android:gravity="start|center_vertical" android:insetTop="0dp" android:insetBottom="0dp"
+    android:textAppearance="?attr/textAppearanceTitleMedium" android:textColor="?attr/colorOnSurface"
+    android:paddingStart="18dp" android:paddingEnd="18dp" app:iconGravity="start" app:iconSize="22dp"
+    app:iconPadding="14dp" app:iconTint="?attr/colorPrimary" app:backgroundTint="?attr/colorSurfaceContainer"
+    app:cornerRadius="18dp" />

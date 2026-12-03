@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+host=${BUILD_HOST:?Set BUILD_HOST (e.g. user@build-host)}
+sshcmd=(ssh -o BatchMode=yes -o ConnectTimeout=8 "$host")
+version=0.3.8
+variant=${SHOES_VARIANT:-debug}
+abis=${SHOES_ABIS:-}
+out_dir=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release)
+            variant=release
+            shift
+            ;;
+        --debug)
+            variant=debug
+            shift
+            ;;
+        --variant)
+            variant=$2
+            shift 2
+            ;;
+        --abis)
+            abis=$2
+            shift 2
+            ;;
+        -h|--help)
+            cat <<'USAGE'
+Usage: scripts/build-shoes [--debug|--release] [--abis arm64-v8a,armeabi-v7a] [out_dir]
+  --debug    Build debug core with local test-servers enabled (default ABI: arm64-v8a)
+  --release  Build stripped release core without test-servers or debug logs (default ABIs: arm64-v8a,armeabi-v7a)
+USAGE
+            exit 0
+            ;;
+        *)
+            out_dir=$1
+            shift
+            ;;
+    esac
+done
+
+if [[ "$variant" != "debug" && "$variant" != "release" ]]; then
+    echo "Unsupported variant: $variant (expected debug or release)" >&2
+    exit 2
+fi
+
+if [[ -z "$abis" ]]; then
+    if [[ "$variant" == "release" ]]; then
+        abis="arm64-v8a,armeabi-v7a"
+    else
+        abis="arm64-v8a"
+    fi
+fi
+
+if [[ -z "$out_dir" ]]; then
+    out_dir="app/build/shoes/${variant}/jniLibs"
+fi
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/shadowicbm/shoes-v${version}/${variant}/jniLibs"
+
+"${sshcmd[@]}" "mkdir -p ~/ShadowIcbm-core/shoes-ext/src"
+"${sshcmd[@]}" "cat > ~/ShadowIcbm-core/shoes-ext/shadowicbm_jni.rs" < core/shoes-android/shadowicbm_jni.rs
+for f in core/shoes-android/src/*.rs; do
+    [[ -f "$f" ]] || continue
+    "${sshcmd[@]}" "cat > ~/ShadowIcbm-core/shoes-ext/src/$(basename "$f")" < "$f"
+done
+"${sshcmd[@]}" "cat > ~/ShadowIcbm-core/shoes-ext/transport_ext.patch" < core/shoes-android/transport_ext.patch
+
+"${sshcmd[@]}" "bash -s -- '$version' '$variant' '$abis'" <<'REMOTE'
+set -euo pipefail
+version=$1
+variant=$2
+abis=$3
+
+if [[ -f ~/meizu20inf/env-build.sh ]]; then
+    source ~/meizu20inf/env-build.sh
+fi
+export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+export CARGO_HTTP_MULTIPLEXING=false
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+
+src="$HOME/ShadowIcbm-core/shoes"
+if [[ ! -d "$src/.git" ]]; then
+    mkdir -p "$(dirname "$src")"
+    git clone --depth 1 https://github.com/cfal/shoes.git "$src"
+fi
+
+cd "$src"
+# Always start from clean upstream files, apply local extension modules, patch, and JNI extensions.
+git checkout -- src/ Cargo.toml Cargo.lock
+cp "$HOME/ShadowIcbm-core/shoes-ext/src/"*.rs src/
+git apply "$HOME/ShadowIcbm-core/shoes-ext/transport_ext.patch"
+cat "$HOME/ShadowIcbm-core/shoes-ext/shadowicbm_jni.rs" >> src/ffi/android.rs
+
+python3 - "$HOME/ShadowIcbm-core/shoes-patches" "$variant" <<'PY'
+import os, sys, re
+base, variant = sys.argv[1], sys.argv[2]
+with open("Cargo.toml") as f:
+    text = f.read()
+
+# Register the optional test-servers feature used by debug/androidTest builds.
+if 'test-servers = []' not in text:
+    text = text.replace('default = []', 'default = []\ntest-servers = []', 1)
+
+if os.path.isdir(f"{base}/rustls/rustls"):
+    repls = {
+        "rustls": f"{base}/rustls/rustls",
+        "blake3": f"{base}/blake3",
+        "h3": f"{base}/h3/h3",
+        "h3-quinn": f"{base}/h3/h3-quinn",
+        "hickory-net": f"{base}/hickory-dns/crates/net",
+        "hickory-proto": f"{base}/hickory-dns/crates/proto",
+        "hickory-resolver": f"{base}/hickory-dns/crates/resolver",
+        "smoltcp": f"{base}/smoltcp",
+        "gotatun": f"{base}/gotatun/gotatun",
+    }
+    for k, p in repls.items():
+        text = re.sub(
+            rf'^{re.escape(k)}\s*=\s*\{{\s*git\s*=\s*"https://github\.com/cfal/[^\n]+\}}$',
+            f'{k} = {{ path = "{p}" }}',
+            text,
+            flags=re.M,
+        )
+
+if variant == "release":
+    # Disable Rust debug/info/warn logging at compile time and optimize binary size for release.
+    text = text.replace('release_max_level_info', 'release_max_level_off')
+    text = re.sub(
+        r'\[profile\.release\][\s\S]*$',
+        '[profile.release]\n'
+        'opt-level = "z"\n'
+        'lto = "fat"\n'
+        'codegen-units = 1\n'
+        'panic = "abort"\n'
+        'debug = false\n'
+        'strip = "symbols"\n',
+        text,
+        count=1,
+    )
+
+with open("Cargo.toml", "w") as f:
+    f.write(text)
+PY
+
+mkdir -p "$src/.cargo"
+cat > "$src/.cargo/config.toml" <<'CARGO'
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+CARGO
+
+out_remote="$HOME/.cache/shadowicbm/shoes-v${version}/${variant}/jniLibs"
+rm -rf "$out_remote.tmp"
+mkdir -p "$out_remote.tmp"
+
+abi_flags=()
+for abi in $(echo "$abis" | tr ',' ' '); do
+    abi_flags+=(-t "$abi")
+done
+
+feature_flags=()
+if [[ "$variant" == "debug" ]]; then
+    feature_flags+=(--features test-servers)
+fi
+
+# Build with cargo-ndk for Android API 31 (minSdk 31)
+cargo ndk "${abi_flags[@]}" -P 31 -o "$out_remote.tmp" -- build --release --lib "${feature_flags[@]}"
+
+# Remove transitive cdylib artifacts (e.g. libgotatun.so) that libshoes.so does not link against.
+find "$out_remote.tmp" -name '*.so' ! -name 'libshoes.so' -delete
+
+# Strip symbols aggressively for lean APK size
+strip_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+if [[ -x "$strip_bin" ]]; then
+    if [[ "$variant" == "release" ]]; then
+        find "$out_remote.tmp" -name 'libshoes.so' -exec "$strip_bin" --strip-all {} +
+    else
+        find "$out_remote.tmp" -name 'libshoes.so' -exec "$strip_bin" --strip-unneeded {} +
+    fi
+fi
+
+rm -rf "$out_remote"
+mv "$out_remote.tmp" "$out_remote"
+find "$out_remote" -name '*.so' -exec ls -lh {} +
+find "$out_remote" -name '*.so' -exec sha256sum {} +
+REMOTE
+
+mkdir -p "$out_dir" "$cache_dir"
+for abi in $(echo "$abis" | tr ',' ' '); do
+    remote_so="\$HOME/.cache/shadowicbm/shoes-v${version}/${variant}/jniLibs/${abi}/libshoes.so"
+    digest=$("${sshcmd[@]}" "sha256sum $remote_so" | cut -d' ' -f1)
+    mkdir -p "$out_dir/$abi" "$cache_dir/$abi"
+    tmp=$(mktemp "$out_dir/$abi/libshoes.so.XXXXXX")
+    "${sshcmd[@]}" "gzip -2c $remote_so" | gzip -dc > "$tmp"
+    echo "$digest  $tmp" | sha256sum -c - --status
+    chmod 0644 "$tmp"
+    cp "$tmp" "$cache_dir/$abi/libshoes.so"
+    mv "$tmp" "$out_dir/$abi/libshoes.so"
+    printf 'Built shoes v%s [%s] (%s): %s\nSHA-256: %s\n' "$version" "$variant" "$abi" "$out_dir/$abi/libshoes.so" "$digest"
+    ls -lh "$out_dir/$abi/libshoes.so"
+done
