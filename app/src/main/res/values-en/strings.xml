@@ -111,7 +111,7 @@
     <string name="domain_or_ip_hint">Domain or IP address</string>
     <string name="add_remote_config_title">Add remote config</string>
     <string name="config_url_hint">Config file URL</string>
-    <string name="config_url_helper">Compatible with Shadowrocket .conf files</string>
+    <string name="config_url_helper">Supports Shadowrocket .conf, Clash YAML, and subscriptions</string>
     <string name="config_filename_hint">Filename (optional)</string>
     <string name="config_reserved_name_error">Cannot use built-in name default.conf</string>
     <string name="config_download_failed">Failed to download config. Check network and URL.</string>

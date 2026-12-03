@@ -33,8 +33,6 @@ final class SubscriptionFeed {
         try {
             URI uri = URI.create(text.trim());
             if (uri.getHost() == null
-                    || uri.getUserInfo() != null
-                    || uri.getFragment() != null
                     || !Set.of("https", "http").contains(uri.getScheme().toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException();
             return uri;
@@ -47,7 +45,7 @@ final class SubscriptionFeed {
     }
 
     static SubscriptionFeed fetch(String url) throws IOException {
-        URI uri = address(url);
+        URI uri = RouteProfile.stripFragment(address(url));
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
             try {
@@ -66,7 +64,7 @@ final class SubscriptionFeed {
                                         "订阅重定向缺少地址"));
                     URI next;
                     try {
-                        next = address(uri.resolve(to).toString());
+                        next = RouteProfile.stripFragment(address(uri.resolve(to).toString()));
                     } catch (IllegalArgumentException e) {
                         throw new FetchException(
                                 NodeLinks.tr(
@@ -108,17 +106,25 @@ final class SubscriptionFeed {
     static SubscriptionFeed parseConfigProxies(String body) {
         if (body == null) return null;
         String text = body.replaceFirst("^\uFEFF", "").trim();
-        if (text.isEmpty() || text.length() > LIMIT) return null;
-        if (!java.util.regex.Pattern.compile("(?mi)^\\[Proxy\\]\\s*$").matcher(text).find()) {
+        if (text.isEmpty() || text.length() > RouteProfile.MAX_BYTES) return null;
+        if (java.util.regex.Pattern.compile("(?mi)^\\[Proxy\\]\\s*$").matcher(text).find()) {
+            SubscriptionFeed result = new SubscriptionFeed();
+            try {
+                parseShadowrocketConf(text, result);
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+            return result.links.isEmpty() ? null : result;
+        }
+        if (java.util.regex.Pattern.compile("(?mi)^\\[Rule\\]\\s*$").matcher(text).find()) {
             return null;
         }
-        SubscriptionFeed result = new SubscriptionFeed();
         try {
-            parseShadowrocketConf(text, result);
+            SubscriptionFeed result = parse(text);
+            return result.links.isEmpty() ? null : result;
         } catch (IllegalArgumentException ignored) {
             return null;
         }
-        return result.links.isEmpty() ? null : result;
     }
 
     static SubscriptionFeed parse(String body) {
@@ -134,9 +140,9 @@ final class SubscriptionFeed {
         } else if (java.util.regex.Pattern.compile("(?m)^\\s*proxies\\s*:").matcher(text).find()
                 || text.startsWith("{")) {
             LoaderOptions options = new LoaderOptions();
-            options.setAllowDuplicateKeys(false);
-            options.setMaxAliasesForCollections(32);
-            options.setCodePointLimit(LIMIT);
+            options.setAllowDuplicateKeys(true);
+            options.setMaxAliasesForCollections(64);
+            options.setCodePointLimit(RouteProfile.MAX_BYTES);
             Object root;
             try {
                 root = new Yaml(new SafeConstructor(options)).load(text);
@@ -539,14 +545,17 @@ final class SubscriptionFeed {
                                     ? section(p, "httpupgrade-opts")
                                     : section(p, "ws-opts");
             Map<?, ?> headers = section(ws, "headers");
-            if (headers.size() > 1
-                    || (headers.size() == 1
-                            && !headers.containsKey("Host")
-                            && !headers.containsKey("host"))) throw new IllegalArgumentException();
-            f.put("path", scalar(ws, "path", "/"));
+            String path = scalar(ws, "path", "/");
+            if (path.isEmpty()) path = "/";
+            else if (!path.startsWith("/")) path = "/" + path;
+            f.put("path", path);
             f.put(
                     "host",
                     scalar(headers, "Host", scalar(headers, "host", scalar(ws, "host", ""))));
+            if (net.equals("xhttp")) {
+                String xmode = scalar(ws, "mode", "");
+                if (!xmode.isEmpty()) f.put("mode", xmode);
+            }
         }
         return NodeLinks.fromFields(type, f);
     }

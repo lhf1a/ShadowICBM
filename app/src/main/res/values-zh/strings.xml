@@ -110,7 +110,7 @@
     <string name="domain_or_ip_hint">域名或 IP 地址</string>
     <string name="add_remote_config_title">添加远程配置</string>
     <string name="config_url_hint">配置文件 URL</string>
-    <string name="config_url_helper">兼容 Shadowrocket .conf 配置文件</string>
+    <string name="config_url_helper">兼容 Shadowrocket .conf、Clash YAML 与订阅链接</string>
     <string name="config_filename_hint">文件名（可选）</string>
     <string name="config_reserved_name_error">不能使用内置名称 default.conf</string>
     <string name="config_download_failed">下载配置失败，请检查网络和链接</string>

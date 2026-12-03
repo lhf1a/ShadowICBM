@@ -5,6 +5,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,13 +18,13 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
-/** Shadowrocket-compatible .conf parser that compiles ordered routing rules for shoes. */
+/** Shadowrocket .conf and Clash YAML parser that compiles ordered routing rules for shoes. */
 final class RouteProfile {
     static final String DEFAULT_NAME = "default.conf";
     static final String DEFAULT_TEXT = "[Rule]\nFINAL,PROXY\n";
@@ -28,44 +32,46 @@ final class RouteProfile {
     static final int MAX_BYTES = 1536 * 1024;
     static final String SHADOWROCKET_USER_AGENT =
             "Shadowrocket/2200 CFNetwork/1494.0.7 Darwin/23.4.0";
+    static final String CLASH_USER_AGENT = "clash-verge/v1.7.7";
 
-    private static final Set<String> KNOWN_SECTIONS =
-            Set.of(
-                    "[general]",
-                    "[proxy]",
-                    "[proxy group]",
-                    "[rule]",
-                    "[host]",
-                    "[rewrite]",
-                    "[url rewrite]",
-                    "[header rewrite]",
-                    "[body rewrite]",
-                    "[mitm]",
-                    "[script]",
-                    "[map local]",
-                    "[panel]",
-                    "[ssid setting]",
-                    "[replica]");
+    private static final Pattern CLASH_TOP_LEVEL =
+            Pattern.compile("(?m)^(?:rules|proxies|proxy-groups)\\s*:");
 
     private static final Set<String> SKIPPED_RULE_TYPES =
             Set.of(
                     "USER-AGENT",
                     "URL-REGEX",
                     "DOMAIN-REGEX",
+                    "DOMAIN-WILDCARD",
+                    "DOMAIN-SET",
+                    "GEOSITE",
                     "PROCESS-NAME",
+                    "PROCESS-NAME-REGEX",
+                    "PROCESS-PATH",
+                    "PROCESS-PATH-REGEX",
                     "DEST-PORT",
+                    "DST-PORT",
                     "PORT",
                     "SRC-PORT",
                     "SRC-IP",
+                    "SRC-IP-CIDR",
+                    "SRC-IP-CIDR6",
+                    "SRC-GEOIP",
                     "IN-PORT",
+                    "IN-TYPE",
+                    "IN-USER",
+                    "IN-NAME",
                     "PROTOCOL",
+                    "NETWORK",
+                    "UID",
+                    "DSCP",
                     "IP-ASN",
+                    "IP-SUFFIX",
                     "IP-CIDR-SET",
                     "SUBNET",
                     "CELLULAR-RADIO",
                     "RULE-SET",
-                    "DOMAIN-SET",
-                    "DOMAIN-WILDCARD",
+                    "RULE-PROVIDER",
                     "AND",
                     "OR",
                     "NOT",
@@ -101,6 +107,7 @@ final class RouteProfile {
     private final List<Rule> rules = new ArrayList<>();
     private String fallback = "PROXY";
     private boolean hasGeoIp;
+    private boolean hasExplicitRules;
     int skipped;
 
     int ruleCount() {
@@ -189,8 +196,6 @@ final class RouteProfile {
         try {
             URI uri = URI.create(text.trim());
             if (uri.getHost() == null
-                    || uri.getUserInfo() != null
-                    || uri.getFragment() != null
                     || !Set.of("https", "http").contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
                 throw new IllegalArgumentException();
             }
@@ -203,6 +208,13 @@ final class RouteProfile {
         }
     }
 
+    static URI stripFragment(URI uri) {
+        if (uri.getRawFragment() == null) return uri;
+        String raw = uri.toString();
+        int hash = raw.indexOf('#');
+        return hash >= 0 ? URI.create(raw.substring(0, hash)) : uri;
+    }
+
     static String suggestName(URI uri) {
         return suggestName(uri, null);
     }
@@ -210,12 +222,22 @@ final class RouteProfile {
     static String suggestName(URI uri, String contentDisposition) {
         String base = filenameFromDisposition(contentDisposition);
         if (base == null || base.isEmpty()) {
+            String rawFrag = uri.getRawFragment();
+            if (rawFrag != null && !rawFrag.isEmpty()) {
+                try {
+                    base = NodeLinks.decode(rawFrag).trim();
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+        }
+        if (base == null || base.isEmpty()) {
             String path = uri.getPath();
             base = "";
             if (path != null && !path.isEmpty()) {
                 int slash = path.lastIndexOf('/');
                 base = slash >= 0 ? path.substring(slash + 1) : path;
             }
+            if (base.length() > 64) base = "";
         }
         return sanitizeConfigName(base, uri.getHost());
     }
@@ -265,16 +287,27 @@ final class RouteProfile {
         return base;
     }
 
-    static RemoteConfig fetch(String url) throws IOException {
-        URI initial = configAddress(url);
-        URI uri = initial;
+    private static final class FetchedPayload {
+        final URI finalUri;
+        final String disposition;
+        final String body;
+
+        FetchedPayload(URI finalUri, String disposition, String body) {
+            this.finalUri = finalUri;
+            this.disposition = disposition;
+            this.body = body;
+        }
+    }
+
+    private static FetchedPayload download(URI initial, String userAgent) throws IOException {
+        URI uri = stripFragment(initial);
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
             try {
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(10000);
                 connection.setReadTimeout(20000);
-                connection.setRequestProperty("User-Agent", SHADOWROCKET_USER_AGENT);
+                connection.setRequestProperty("User-Agent", userAgent);
                 connection.setRequestProperty("Accept", "*/*");
                 int code = connection.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -284,7 +317,7 @@ final class RouteProfile {
                                 NodeLinks.tr("Config redirect is missing Location", "配置重定向缺少地址"));
                     URI next;
                     try {
-                        next = configAddress(uri.resolve(to).toString());
+                        next = stripFragment(configAddress(uri.resolve(to).toString()));
                     } catch (IllegalArgumentException e) {
                         throw new IOException(
                                 NodeLinks.tr("Invalid config redirect URL", "配置重定向地址无效"));
@@ -318,15 +351,49 @@ final class RouteProfile {
                     }
                     String body = bytes.toString(StandardCharsets.UTF_8.name());
                     if (body.startsWith("\uFEFF")) body = body.substring(1);
-                    RouteProfile parsed = parse(body);
-                    return new RemoteConfig(
-                            initial.toString(), suggestName(uri, disposition), body, parsed);
+                    return new FetchedPayload(uri, disposition, body);
                 }
             } finally {
                 connection.disconnect();
             }
         }
         throw new IOException(NodeLinks.tr("Too many config redirects", "配置重定向次数过多"));
+    }
+
+    static RemoteConfig fetch(String url) throws IOException {
+        URI initial = configAddress(url);
+        FetchedPayload primary = download(initial, SHADOWROCKET_USER_AGENT);
+        RouteProfile parsed = null;
+        IllegalArgumentException primaryError = null;
+        try {
+            parsed = parse(primary.body);
+        } catch (IllegalArgumentException e) {
+            primaryError = e;
+        }
+        if (parsed == null || !parsed.hasExplicitRules) {
+            try {
+                FetchedPayload clash = download(initial, CLASH_USER_AGENT);
+                RouteProfile clashParsed = parse(clash.body);
+                if (parsed == null
+                        || (clashParsed.hasExplicitRules && clashParsed.ruleCount() > 0)) {
+                    URI nameUri =
+                            initial.getRawFragment() != null ? initial : clash.finalUri;
+                    return new RemoteConfig(
+                            initial.toString(),
+                            suggestName(nameUri, clash.disposition),
+                            clash.body,
+                            clashParsed);
+                }
+            } catch (IOException | IllegalArgumentException ignored) {
+            }
+        }
+        if (parsed == null) throw primaryError;
+        URI nameUri = initial.getRawFragment() != null ? initial : primary.finalUri;
+        return new RemoteConfig(
+                initial.toString(),
+                suggestName(nameUri, primary.disposition),
+                primary.body,
+                parsed);
     }
 
     private static Map<String, String> collectProxyGroups(String[] lines) {
@@ -381,9 +448,11 @@ final class RouteProfile {
 
     private static String normalizePolicy(String raw, Map<String, String> groups) {
         String p = raw.trim().toUpperCase(Locale.ROOT);
+        if (p.isEmpty()) return null;
         if (p.equals("PROXY") || p.equals("DIRECT")) return p;
         if (p.equals("REJECT") || p.startsWith("REJECT-")) return "REJECT";
-        return groups.get(p);
+        String mapped = groups.get(p);
+        return mapped != null ? mapped : "PROXY";
     }
 
     private static String stripInlineComment(String line) {
@@ -394,18 +463,204 @@ final class RouteProfile {
         return line;
     }
 
+    private static void parseRuleEntry(
+            RouteProfile p,
+            String rawRule,
+            Map<String, String> groups,
+            String prefix,
+            boolean[] hasRule,
+            boolean[] finished) {
+        if (finished[0]) return;
+        String ruleLine = stripInlineComment(rawRule.trim());
+        if (ruleLine.isEmpty()) return;
+        String[] parts = ruleLine.split(",", -1);
+        String type = parts[0].trim().toUpperCase(Locale.ROOT);
+
+        if (SKIPPED_RULE_TYPES.contains(type)) {
+            p.skipped++;
+            return;
+        }
+
+        if (type.equals("FINAL") || type.equals("MATCH")) {
+            if (parts.length < 2) {
+                throw new IllegalArgumentException(
+                        prefix
+                                + NodeLinks.tr(
+                                        "Invalid number of fields in FINAL rule",
+                                        "FINAL 规则字段数量有误"));
+            }
+            String policy = normalizePolicy(parts[1], groups);
+            if (policy == null) {
+                throw new IllegalArgumentException(
+                        prefix
+                                + NodeLinks.tr(
+                                        "Unsupported policy " + parts[1].trim(),
+                                        "不支持的策略 " + parts[1].trim()));
+            }
+            hasRule[0] = true;
+            p.fallback = policy;
+            finished[0] = true;
+            return;
+        }
+
+        boolean cidr = type.equals("IP-CIDR") || type.equals("IP-CIDR6");
+        boolean geoip = type.equals("GEOIP");
+        boolean domain =
+                type.equals("DOMAIN")
+                        || type.equals("DOMAIN-SUFFIX")
+                        || type.equals("DOMAIN-KEYWORD");
+        if (!cidr && !geoip && !domain) {
+            throw new IllegalArgumentException(
+                    prefix + NodeLinks.tr("Unsupported rule type " + type, "不支持的规则类型 " + type));
+        }
+        if (parts.length < 3) {
+            throw new IllegalArgumentException(
+                    prefix + NodeLinks.tr("Invalid number of rule fields", "规则字段数量有误"));
+        }
+
+        String value = parts[1].trim().toLowerCase(Locale.ROOT);
+        String policy = normalizePolicy(parts[2], groups);
+        if (policy == null) {
+            throw new IllegalArgumentException(
+                    prefix
+                            + NodeLinks.tr(
+                                    "Unsupported policy " + parts[2].trim(),
+                                    "不支持的策略 " + parts[2].trim()));
+        }
+
+        if (cidr) {
+            try {
+                String[] pair = value.split("/", -1);
+                if (pair.length != 2 || !numeric(pair[0])) throw new IllegalArgumentException();
+                int bytes = InetAddress.getByName(pair[0]).getAddress().length;
+                int bits = Integer.parseInt(pair[1]);
+                if (bits < 0 || bits > bytes * 8 || (type.equals("IP-CIDR6") && bytes != 16)) {
+                    throw new IllegalArgumentException();
+                }
+            } catch (Exception e) {
+                throw new IllegalArgumentException(
+                        prefix + NodeLinks.tr("Invalid CIDR address or prefix", "CIDR 地址或前缀有误"));
+            }
+        } else if (geoip) {
+            if (!value.equals("lan")
+                    && !value.equals("private")
+                    && !value.matches("[a-z]{2}")) {
+                throw new IllegalArgumentException(
+                        prefix + NodeLinks.tr("Invalid GEOIP region code", "GEOIP 区域代码有误"));
+            }
+            p.hasGeoIp = true;
+        } else if (type.equals("DOMAIN-KEYWORD")) {
+            if (value.isEmpty()) {
+                throw new IllegalArgumentException(
+                        prefix + NodeLinks.tr("Invalid domain format", "域名格式有误"));
+            }
+        } else {
+            if (type.equals("DOMAIN") && value.startsWith("*.")) {
+                type = "DOMAIN-SUFFIX";
+                value = value.substring(2);
+            } else if (type.equals("DOMAIN-SUFFIX") && value.startsWith(".")) {
+                value = value.substring(1);
+            }
+            if (value.isEmpty() || value.matches(".*\\s.*")) {
+                throw new IllegalArgumentException(
+                        prefix + NodeLinks.tr("Invalid domain format", "域名格式有误"));
+            }
+        }
+
+        hasRule[0] = true;
+        p.rules.add(new Rule(type, value, policy));
+    }
+
+    private static Map<String, String> collectClashGroups(Object rawGroups) {
+        Map<String, String> groups = new LinkedHashMap<>();
+        if (!(rawGroups instanceof List)) return groups;
+        for (Object item : (List<?>) rawGroups) {
+            if (!(item instanceof Map)) continue;
+            Map<?, ?> g = (Map<?, ?>) item;
+            Object nameObj = g.get("name");
+            if (nameObj == null) continue;
+            String groupName = nameObj.toString().trim().toUpperCase(Locale.ROOT);
+            if (groupName.isEmpty()) continue;
+            String mapped = "PROXY";
+            Object members = g.get("proxies");
+            if (members instanceof List && !((List<?>) members).isEmpty()) {
+                Object first = ((List<?>) members).get(0);
+                if (first != null) {
+                    String t = first.toString().trim().toUpperCase(Locale.ROOT);
+                    if (t.equals("DIRECT")) mapped = "DIRECT";
+                    else if (t.equals("REJECT") || t.startsWith("REJECT-")) mapped = "REJECT";
+                }
+            }
+            groups.put(groupName, mapped);
+        }
+        return groups;
+    }
+
+    private static RouteProfile tryParseClashYaml(String cleaned) {
+        if (!CLASH_TOP_LEVEL.matcher(cleaned).find()) return null;
+        LoaderOptions options = new LoaderOptions();
+        options.setAllowDuplicateKeys(true);
+        options.setMaxAliasesForCollections(64);
+        options.setCodePointLimit(MAX_BYTES);
+        Object rootObj;
+        try {
+            rootObj = new Yaml(new SafeConstructor(options)).load(cleaned);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (!(rootObj instanceof Map)) return null;
+        Map<?, ?> root = (Map<?, ?>) rootObj;
+        Object rulesObj = root.get("rules");
+        Object proxiesObj = root.get("proxies");
+        if (!(rulesObj instanceof List) && !(proxiesObj instanceof List)) return null;
+
+        RouteProfile p = new RouteProfile();
+        Map<String, String> groups = collectClashGroups(root.get("proxy-groups"));
+        if (rulesObj instanceof List) {
+            boolean[] hasRule = {false};
+            boolean[] finished = {false};
+            int idx = 0;
+            for (Object entry : (List<?>) rulesObj) {
+                idx++;
+                if (entry == null) continue;
+                String s = entry.toString().trim();
+                if (s.isEmpty() || s.startsWith("#")) continue;
+                String prefix = NodeLinks.tr("Rule " + idx + ": ", "第 " + idx + " 条规则：");
+                parseRuleEntry(p, s, groups, prefix, hasRule, finished);
+            }
+            if (hasRule[0] || p.skipped > 0) {
+                p.hasExplicitRules = true;
+                return p;
+            }
+        }
+        if (proxiesObj instanceof List && !((List<?>) proxiesObj).isEmpty()) {
+            SubscriptionFeed feed = SubscriptionFeed.parseConfigProxies(cleaned);
+            if (feed != null && !feed.links.isEmpty()) {
+                return p;
+            }
+        }
+        return null;
+    }
+
     static RouteProfile parse(String text) {
         if (text == null)
             throw new IllegalArgumentException(NodeLinks.tr("Config content is empty", "配置内容为空"));
         String cleaned = text.startsWith("\uFEFF") ? text.substring(1) : text;
+        if (cleaned.trim().isEmpty())
+            throw new IllegalArgumentException(NodeLinks.tr("Config content is empty", "配置内容为空"));
+
+        RouteProfile clash = tryParseClashYaml(cleaned);
+        if (clash != null) return clash;
+
         String[] lines = cleaned.split("\\r?\\n", -1);
         Map<String, String> groups = collectProxyGroups(lines);
 
         RouteProfile p = new RouteProfile();
         String section = "";
+        boolean sawSection = false;
         boolean sawRuleSection = false;
-        boolean hasRule = false;
-        boolean finished = false;
+        boolean[] hasRule = {false};
+        boolean[] finished = {false};
         int line = 0;
 
         for (String raw : lines) {
@@ -415,127 +670,38 @@ final class RouteProfile {
                 continue;
             }
             String prefix = NodeLinks.tr("Line " + line + ": ", "第 " + line + " 行：");
-            if (s.startsWith("[") && s.endsWith("]")) {
-                String lower = s.toLowerCase(Locale.ROOT);
-                if (!KNOWN_SECTIONS.contains(lower)) {
-                    throw new IllegalArgumentException(
-                            prefix + NodeLinks.tr("Unrecognized section " + s, "无法识别的分区 " + s));
-                }
-                section = lower;
+            if (s.startsWith("[") && s.endsWith("]") && s.length() > 2) {
+                sawSection = true;
+                section = s.toLowerCase(Locale.ROOT);
                 if (section.equals("[rule]")) sawRuleSection = true;
                 continue;
             }
             if (section.isEmpty()) {
+                SubscriptionFeed sub = SubscriptionFeed.parseConfigProxies(cleaned);
+                if (sub != null && !sub.links.isEmpty()) {
+                    return p;
+                }
                 throw new IllegalArgumentException(
                         prefix + NodeLinks.tr("Missing [Rule] section", "配置缺少 [Rule] 分区"));
             }
             if (!section.equals("[rule]")) {
                 continue;
             }
-            if (finished) {
-                throw new IllegalArgumentException(
-                        prefix + NodeLinks.tr("FINAL must be the last rule", "FINAL 必须是最后一条规则"));
-            }
-
-            String ruleLine = stripInlineComment(s);
-            String[] parts = ruleLine.split(",", -1);
-            String type = parts[0].trim().toUpperCase(Locale.ROOT);
-
-            if (SKIPPED_RULE_TYPES.contains(type)) {
-                p.skipped++;
-                continue;
-            }
-
-            if (type.equals("FINAL") || type.equals("MATCH")) {
-                if (parts.length < 2 || parts.length > 3) {
-                    throw new IllegalArgumentException(
-                            prefix
-                                    + NodeLinks.tr(
-                                            "Invalid number of fields in FINAL rule",
-                                            "FINAL 规则字段数量有误"));
-                }
-                String policy = normalizePolicy(parts[1], groups);
-                if (policy == null) {
-                    throw new IllegalArgumentException(
-                            prefix
-                                    + NodeLinks.tr(
-                                            "Unsupported policy " + parts[1].trim(),
-                                            "不支持的策略 " + parts[1].trim()));
-                }
-                hasRule = true;
-                p.fallback = policy;
-                finished = true;
-                continue;
-            }
-
-            boolean cidr = type.equals("IP-CIDR") || type.equals("IP-CIDR6");
-            boolean geoip = type.equals("GEOIP");
-            boolean domain =
-                    type.equals("DOMAIN")
-                            || type.equals("DOMAIN-SUFFIX")
-                            || type.equals("DOMAIN-KEYWORD");
-            if (!cidr && !geoip && !domain) {
-                throw new IllegalArgumentException(
-                        prefix + NodeLinks.tr("Unsupported rule type " + type, "不支持的规则类型 " + type));
-            }
-            if (parts.length < 3) {
-                throw new IllegalArgumentException(
-                        prefix + NodeLinks.tr("Invalid number of rule fields", "规则字段数量有误"));
-            }
-
-            String value = parts[1].trim().toLowerCase(Locale.ROOT);
-            String policy = normalizePolicy(parts[2], groups);
-            if (policy == null) {
-                throw new IllegalArgumentException(
-                        prefix
-                                + NodeLinks.tr(
-                                        "Unsupported policy " + parts[2].trim(),
-                                        "不支持的策略 " + parts[2].trim()));
-            }
-
-            if (cidr) {
-                try {
-                    String[] pair = value.split("/", -1);
-                    if (pair.length != 2 || !numeric(pair[0])) throw new IllegalArgumentException();
-                    int bytes = InetAddress.getByName(pair[0]).getAddress().length;
-                    int bits = Integer.parseInt(pair[1]);
-                    if (bits < 0 || bits > bytes * 8 || (type.equals("IP-CIDR6") && bytes != 16)) {
-                        throw new IllegalArgumentException();
-                    }
-                } catch (Exception e) {
-                    throw new IllegalArgumentException(
-                            prefix + NodeLinks.tr("Invalid CIDR address or prefix", "CIDR 地址或前缀有误"));
-                }
-            } else if (geoip) {
-                if (!value.equals("lan")
-                        && !value.equals("private")
-                        && !value.matches("[a-z]{2}")) {
-                    throw new IllegalArgumentException(
-                            prefix + NodeLinks.tr("Invalid GEOIP region code", "GEOIP 区域代码有误"));
-                }
-                p.hasGeoIp = true;
-            } else {
-                if (type.equals("DOMAIN") && value.startsWith("*.")) {
-                    type = "DOMAIN-SUFFIX";
-                    value = value.substring(2);
-                } else if (type.equals("DOMAIN-SUFFIX") && value.startsWith(".")) {
-                    value = value.substring(1);
-                }
-                if (value.isEmpty() || !value.matches("[a-z0-9._-]+")) {
-                    throw new IllegalArgumentException(
-                            prefix + NodeLinks.tr("Invalid domain format", "域名格式有误"));
-                }
-            }
-
-            hasRule = true;
-            p.rules.add(new Rule(type, value, policy));
+            parseRuleEntry(p, s, groups, prefix, hasRule, finished);
         }
 
-        if (!sawRuleSection || (!hasRule && p.skipped == 0)) {
-            throw new IllegalArgumentException(
-                    NodeLinks.tr("Config must contain at least one [Rule] entry", "配置需要至少一条 [Rule] 规则"));
+        if (sawRuleSection && (hasRule[0] || p.skipped > 0)) {
+            p.hasExplicitRules = true;
+            return p;
         }
-        return p;
+        if (sawSection) {
+            SubscriptionFeed sub = SubscriptionFeed.parseConfigProxies(cleaned);
+            if (sub != null && !sub.links.isEmpty()) {
+                return p;
+            }
+        }
+        throw new IllegalArgumentException(
+                NodeLinks.tr("Config must contain at least one [Rule] entry", "配置需要至少一条 [Rule] 规则"));
     }
 
     private static boolean numeric(String input) {

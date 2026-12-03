@@ -1125,8 +1125,8 @@ final class NodeLinks {
 
         if (net.equals("ws")) {
             String path = q.getOrDefault("path", "/");
-            if (!path.startsWith("/"))
-                throw invalid(tr("WebSocket path must start with /", "WebSocket 路径必须以 / 开头"));
+            if (path.isEmpty()) path = "/";
+            else if (!path.startsWith("/")) path = "/" + path;
             JsonObject ws = new JsonObject();
             ws.addProperty("type", "websocket");
             ws.addProperty("matching_path", path);
@@ -1140,9 +1140,7 @@ final class NodeLinks {
         } else if (net.equals("httpupgrade")) {
             String path = q.getOrDefault("path", "/");
             if (path.isEmpty()) path = "/";
-            if (!path.startsWith("/"))
-                throw invalid(
-                        tr("HTTPUpgrade path must start with /", "HTTPUpgrade 路径必须以 / 开头"));
+            else if (!path.startsWith("/")) path = "/" + path;
             JsonObject hu = new JsonObject();
             hu.addProperty("type", "httpupgrade");
             hu.addProperty("path", path);
@@ -1171,8 +1169,8 @@ final class NodeLinks {
             proto = grpc;
         } else if (net.equals("xhttp")) {
             String path = q.getOrDefault("path", "/");
-            if (!path.startsWith("/"))
-                throw invalid(tr("XHTTP path must start with /", "XHTTP 路径必须以 / 开头"));
+            if (path.isEmpty()) path = "/";
+            else if (!path.startsWith("/")) path = "/" + path;
             JsonObject xh = new JsonObject();
             xh.addProperty("type", "xhttp");
             xh.addProperty("path", path);
@@ -1191,7 +1189,10 @@ final class NodeLinks {
                             tr(
                                     "REALITY requires VLESS with TCP, gRPC, or XHTTP",
                                     "REALITY 需要 VLESS 及 TCP / gRPC / XHTTP"));
-                String pbk = q.getOrDefault("pbk", ""), sid = q.getOrDefault("sid", "");
+                String pbk =
+                        q.getOrDefault("pbk", "").trim().replace('+', '-').replace('/', '_');
+                while (pbk.endsWith("=")) pbk = pbk.substring(0, pbk.length() - 1);
+                String sid = q.getOrDefault("sid", "").trim();
                 if (!pbk.matches("[A-Za-z0-9_-]{43}") || !sid.matches("(?:[a-fA-F0-9]{2}){0,8}"))
                     throw invalid(tr("Check REALITY public key and Short ID", "请检查 REALITY 公钥和 Short ID"));
                 JsonObject reality = new JsonObject();

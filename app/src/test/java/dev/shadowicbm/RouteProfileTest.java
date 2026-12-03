@@ -246,6 +246,123 @@ public final class RouteProfileTest {
     }
 
     @Test
+    public void parsesClashYamlSubscriptionFallbackAndRelaxedIniConfigs() throws Exception {
+        String uuid = "30896551-9f15-483c-888d-b510df0a5d32";
+        String pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        String clashYaml =
+                "mixed-port: 7890\n"
+                        + "proxies:\n"
+                        + "  - {name: V1, type: vless, server: v1.example.org, port: 443, uuid: "
+                        + uuid
+                        + ", tls: true, network: xhttp, servername: sni.example.org, reality-opts: {public-key: "
+                        + pbk
+                        + ", short-id: a1b2c3}, xhttp-opts: {path: no-leading-slash, mode: auto, headers: {Host: h.example.org, User-Agent: custom}}}\n"
+                        + "proxy-groups:\n"
+                        + "  - {name: SELECT, type: select, proxies: [V1]}\n"
+                        + "rules:\n"
+                        + "  - DOMAIN-SUFFIX,google.com,SELECT\n"
+                        + "  - DOMAIN-SUFFIX,cn,DIRECT\n"
+                        + "  - DOMAIN-KEYWORD,adtrack,REJECT\n"
+                        + "  - GEOIP,CN,DIRECT\n"
+                        + "  - GEOSITE,category-ads-all,REJECT\n"
+                        + "  - MATCH,SELECT\n";
+        RouteProfile clashProfile = RouteProfile.parse(clashYaml);
+        assertEquals(4, clashProfile.ruleCount());
+        assertEquals(1, clashProfile.skipped);
+        assertEquals("PROXY", clashProfile.policyFor("play.google.com", RouteProfile.CONFIG));
+        assertEquals("DIRECT", clashProfile.policyFor("example.cn", RouteProfile.CONFIG));
+        assertEquals("REJECT", clashProfile.policyFor("my-adtrack-host.example", RouteProfile.CONFIG));
+        assertEquals("PROXY", clashProfile.policyFor("unknown.example.net", RouteProfile.CONFIG));
+        SubscriptionFeed clashNodes = SubscriptionFeed.parseConfigProxies(clashYaml);
+        assertNotNull(clashNodes);
+        assertEquals(1, clashNodes.links.size());
+
+        // Unknown sections, undeclared custom policies, and trailing rules after FINAL are accepted.
+        String relaxedIni =
+                "[WireGuard wg0]\n"
+                        + "private-key = abc\n"
+                        + "[Custom Extra]\n"
+                        + "foo = bar\n"
+                        + "[Rule]\n"
+                        + "DOMAIN-SUFFIX,openai.com,AI_Group\n"
+                        + "FINAL,UnknownGroup\n"
+                        + "DOMAIN,ignored.example.com,DIRECT\n";
+        RouteProfile relaxed = RouteProfile.parse(relaxedIni);
+        assertEquals(1, relaxed.ruleCount());
+        assertEquals("PROXY", relaxed.policyFor("chat.openai.com", RouteProfile.CONFIG));
+        assertEquals("PROXY", relaxed.policyFor("ignored.example.com", RouteProfile.CONFIG));
+
+        // Base64 node subscription (with unslashed xhttp path + padded pbk) parses as valid config + nodes.
+        String rawVless =
+                "vless://"
+                        + uuid
+                        + "@v1.example.org:443?type=xhttp&security=reality&path=abc123&mode=auto&sni=sni.example.org&pbk="
+                        + pbk
+                        + "%3D&sid=a1b2c3#Node1\n";
+        String b64 =
+                java.util.Base64.getEncoder()
+                        .encodeToString(rawVless.getBytes(StandardCharsets.UTF_8));
+        RouteProfile b64Profile = RouteProfile.parse(b64);
+        assertEquals(0, b64Profile.ruleCount());
+        assertEquals("PROXY", b64Profile.policyFor("example.org", RouteProfile.CONFIG));
+        SubscriptionFeed b64Nodes = SubscriptionFeed.parseConfigProxies(b64);
+        assertNotNull(b64Nodes);
+        assertEquals(1, b64Nodes.links.size());
+
+        // Adaptive fetch: Shadowrocket UA returns Base64 nodes; Clash UA returns full Clash YAML with rules.
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            FutureTask<Void> reply =
+                    new FutureTask<>(
+                            () -> {
+                                for (int i = 0; i < 2; i++) {
+                                    try (Socket sock = server.accept()) {
+                                        BufferedReader reader =
+                                                new BufferedReader(
+                                                        new InputStreamReader(sock.getInputStream()));
+                                        reader.readLine();
+                                        String h;
+                                        String ua = "";
+                                        while ((h = reader.readLine()) != null && !h.isEmpty()) {
+                                            if (h.toLowerCase(java.util.Locale.ROOT)
+                                                    .startsWith("user-agent:")) {
+                                                ua = h.substring("user-agent:".length()).trim();
+                                            }
+                                        }
+                                        String body = ua.startsWith("Shadowrocket/") ? b64 : clashYaml;
+                                        byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+                                        sock.getOutputStream()
+                                                .write(
+                                                        ("HTTP/1.1 200 OK\r\nContent-Length: "
+                                                                        + payload.length
+                                                                        + "\r\nConnection: close\r\n\r\n")
+                                                                .getBytes(StandardCharsets.US_ASCII));
+                                        sock.getOutputStream().write(payload);
+                                    }
+                                }
+                                return null;
+                            });
+            new Thread(reply).start();
+            String longHash = "a".repeat(120) + ".dat";
+            String url = "http://127.0.0.1:" + server.getLocalPort() + "/v1/open/bfs/" + longHash;
+            RouteProfile.RemoteConfig remote = RouteProfile.fetch(url);
+            reply.get(5, TimeUnit.SECONDS);
+            assertEquals("127.0.0.1.conf", remote.name);
+            assertEquals(4, remote.profile.ruleCount());
+            assertEquals("DIRECT", remote.profile.policyFor("gov.cn", RouteProfile.CONFIG));
+            SubscriptionFeed synced = SubscriptionFeed.parseConfigProxies(remote.body);
+            assertNotNull(synced);
+            assertEquals(1, synced.links.size());
+        }
+
+        // URL with #fragment remark uses fragment as friendly config name.
+        assertEquals(
+                "MySub.conf",
+                RouteProfile.suggestName(
+                        URI.create("https://sub.example.com/v1/" + "x".repeat(90) + ".dat#MySub")));
+    }
+
+    @Test
     public void rejectsInvalidSyntaxAndBadCidrsWithLineNumbers() {
         String err =
                 assertThrows(
