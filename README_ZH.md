@@ -52,12 +52,33 @@
 
 单安装包开箱即用支持 **25 种出站协议**，无需安装任何外部插件：
 
-| 协议分类 | 支持协议 | 传输层 / 特性支持 |
-| :--- | :--- | :--- |
-| **主流 AEAD 与 XTLS** | `VLESS` · `VMess` · `Trojan` / `Trojan-Go` · `Shadowsocks` · `AnyTLS` | TCP / WebSocket / gRPC (`gun` & `multi`) / HTTPUpgrade / XHTTP；支持 `REALITY`、`XTLS Vision`、VLESS 原生后量子加密（`mlkem768x25519plus`）、SS 2022、内置 `v2ray-plugin` 与 `ShadowTLS v3`、Trojan-Go 二次 SS 加密与 `H2MUX` 多路复用、AnyTLS 填充抗探测 |
-| **下一代 QUIC 与 HTTP/3** | `Hysteria 2` · `Hysteria v1` · `TUIC v5` · `Juicity` · `MASQUE` · `HTTP/3` · `NaiveProxy` | QUIC 低延迟传输；Hysteria 2 Salamander 混淆与动态端口跳跃（Port Hopping）；Juicity 证书链 SHA-256 指纹固定；RFC 9484 CONNECT-IP（原生兼容 Cloudflare WARP）；NaiveProxy HTTP/2 与 QUIC 流量填充 |
-| **混淆、隐匿与专用协议** | `TrustTunnel` · `Sudoku` · `Snell v3` · `ShadowsocksR` · `Brook` · `GOST Relay` | AdGuard TrustTunnel（HTTP/2 & HTTP/3）；Sudoku AEAD 编码表混淆、KIP 握手与 HTTP 伪装；Snell v1–v3；SSR 流加密与协议/混淆兼容；Brook 官方链接（TCP / WS / WSS）；GOST Relay v1 |
-| **标准代理与网络隧道** | `WireGuard` · `SSH` · `SOCKS5` · `SOCKS5-TLS` · `HTTP` · `HTTPS` · `HTTP/2` | 用户态 WireGuard UDP 隧道（支持 WARP / Reserved 字段 / 双栈 CIDR）；SSH `direct-tcpip` 端口转发（支持密码、PEM / OpenSSH 私钥及口令、服务端公钥校验）；全系列标准 HTTP/SOCKS 明文与 TLS 代理 |
+| # | 协议类型 | 链接 / 配置支持 | 传输方式 | 核心特性与安全能力 |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | **VLESS** | `vless://` · Clash · `.conf` | TCP · WS · gRPC · HTTPUpgrade · XHTTP | `TLS` · `REALITY` · `XTLS Vision` · 原生后量子加密（`mlkem768x25519plus`） |
+| 2 | **VMess** | `vmess://` · Clash · `.conf` | TCP · WS · gRPC · HTTPUpgrade · XHTTP | AEAD（`auto` / `aes-128-gcm` / `chacha20-poly1305`）· `TLS` |
+| 3 | **Trojan / Trojan-Go** | `trojan://` · `trojan-go://` · Clash · `.conf` | TCP · WS · gRPC · HTTPUpgrade · XHTTP | `TLS` · Trojan-Go 二次 SS 加密 · `H2MUX` 多路复用与填充 |
+| 4 | **Shadowsocks** | `ss://` · Clash · `.conf` | TCP · WS (`v2ray-plugin`) | AEAD 与 `2022-blake3-*` 加密 · `TLS` · 内置 `ShadowTLS v3` |
+| 5 | **ShadowsocksR** | `ssr://` · Clash · `.conf` | TCP | 流加密与 SSR 协议/混淆兼容（`http_simple` / `tls1.2_ticket_auth` 等） |
+| 6 | **AnyTLS** | `anytls://` · Clash · `.conf` | TCP | `TLS` 流量填充抗探测 · ALPN / SNI |
+| 7 | **Hysteria 2** | `hysteria2://` · `hy2://` · Clash · `.conf` | QUIC | Salamander 混淆 · 动态端口跳跃（Port Hopping）· 带宽控制 |
+| 8 | **Hysteria v1** | `hysteria://` · `hy://` · Clash · `.conf` | QUIC | 旧版 Hysteria v1 QUIC 隧道 · 上下行带宽配置 |
+| 9 | **TUIC v5** | `tuic://` · Clash · `.conf` | QUIC | `native` / `quic` UDP 中继模式 · 心跳保活 · ALPN / SNI |
+| 10 | **Juicity** | `juicity://` · Clash · `.conf` | QUIC | UUID + 密码认证 · TLS Exporter · SHA-256 证书链指纹固定 |
+| 11 | **MASQUE** | `masque://` · Clash · `.conf` | HTTP/3 (QUIC) | RFC 9484 `CONNECT-IP` · Bearer Token 与 mTLS · 原生兼容 Cloudflare WARP |
+| 12 | **NaiveProxy** | `naive://` · `naive+https://` · Clash · `.conf` | HTTP/2 | HTTP/2 + `TLS` 流量填充抗审查 |
+| 13 | **HTTP/3** | `http3://` · `naive+quic://` · Clash · `.conf` | HTTP/3 (QUIC) | 基于 QUIC 的 HTTP/3 `CONNECT` · 支持 NaiveProxy QUIC 填充 |
+| 14 | **TrustTunnel** | `trusttunnel://` · `tt://` · Clash · `.conf` | HTTP/2 · HTTP/3 | AdGuard TrustTunnel · 支持 `H2` (TLS) 与 `H3` (QUIC) |
+| 15 | **Sudoku** | `sudoku://` · Clash · `.conf` | TCP · HTTP 伪装 | AEAD 编码表混淆 · KIP 握手 · Pure/Packed 下行 · 自定义映射表 |
+| 16 | **Snell** | `snell://` · Clash · `.conf` | TCP | 轻量级 Snell v1–v3 AEAD 代理 |
+| 17 | **WireGuard** | `wireguard://` · `wg://` · Clash · `.conf` | UDP | 用户态隧道 · 双栈 CIDR · Reserved 字段 · 支持 WARP 与自定义 MTU |
+| 18 | **Brook** | `brook://` · `brook+ws://` · `brook+wss://` · Clash · `.conf` | TCP · WS · WSS | HKDF-SHA256 + AES-256-GCM · 支持官方链接与 URI 写法 |
+| 19 | **GOST Relay** | `relay://` · `relay+tls://` · `relay+ws://` · `relay+wss://` · Clash · `.conf` | TCP · WS · WSS | GOST Relay v1 · 支持 `TLS` 与账号认证 |
+| 20 | **SSH** | `ssh://` · Clash · `.conf` | TCP | `direct-tcpip` 端口转发 · 密码 / PEM 与 OpenSSH 私钥 · 主机公钥校验 |
+| 21 | **SOCKS5** | `socks5://` · `socks://` · Clash · `.conf` | TCP | 标准 SOCKS5 代理 · 支持可选用户名密码 |
+| 22 | **SOCKS5-TLS** | `socks5+tls://` · `socks+tls://` · Clash · `.conf` | TCP | TLS 加密 SOCKS5 代理 · SNI 与证书校验 |
+| 23 | **HTTP** | `http://` · Clash · `.conf` | TCP | 标准 HTTP `CONNECT` 代理 · 支持可选 Basic 认证 |
+| 24 | **HTTPS** | `https://` · Clash · `.conf` | TCP | TLS 加密 HTTP `CONNECT` 代理 |
+| 25 | **HTTP/2** | `http2://` · Clash · `.conf` | HTTP/2 | 基于 `TLS` 的 HTTP/2 `CONNECT` 隧道 |
 
 ---
 

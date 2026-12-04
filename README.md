@@ -50,14 +50,35 @@ Compared with conventional Android proxy managers—whether heavyweight Go-runti
 <a id="protocols"></a>
 ## 🌐 Protocol & Transport Matrix
 
-All **25 outbound protocols** work out of the box with zero external plugin packages:
+All **25 outbound protocols** are natively built into a single APK with zero external plugins required:
 
-| Category | Protocols | Transports & Security Capabilities |
-| :--- | :--- | :--- |
-| **Modern AEAD & XTLS** | `VLESS` · `VMess` · `Trojan` / `Trojan-Go` · `Shadowsocks` · `AnyTLS` | TCP / WebSocket / gRPC (`gun` & `multi`) / HTTPUpgrade / XHTTP; `REALITY`, `XTLS Vision`, VLESS native PQ encryption (`mlkem768x25519plus`), SS 2022, built-in `v2ray-plugin` & `ShadowTLS v3`, Trojan-Go inner SS AEAD + `H2MUX`, AnyTLS traffic padding |
-| **Next-Gen QUIC & HTTP/3** | `Hysteria 2` · `Hysteria v1` · `TUIC v5` · `Juicity` · `MASQUE` · `HTTP/3` · `NaiveProxy` | Low-latency QUIC transport; Hysteria 2 Salamander obfuscation & dynamic port hopping; Juicity SHA-256 certificate chain pinning; RFC 9484 CONNECT-IP (Cloudflare WARP ready); NaiveProxy HTTP/2 & QUIC padding |
-| **Stealth & Specialized Tunnels** | `TrustTunnel` · `Sudoku` · `Snell v3` · `ShadowsocksR` · `Brook` · `GOST Relay` | AdGuard TrustTunnel (HTTP/2 & HTTP/3); Sudoku AEAD table obfuscation, KIP handshake & HTTP mask; Snell v1–v3; SSR stream ciphers & obfs compatibility; Brook (TCP / WS / WSS); GOST Relay v1 |
-| **Standard & Network Tunnels** | `WireGuard` · `SSH` · `SOCKS5` · `SOCKS5-TLS` · `HTTP` · `HTTPS` · `HTTP/2` | Userspace WireGuard UDP tunnel (WARP, reserved bytes, dual-stack CIDR); SSH `direct-tcpip` tunnel (password, PEM / OpenSSH private key + passphrase, host key pinning); plaintext & TLS HTTP/SOCKS proxies |
+| # | Protocol | URI Schemes & Configs | Transports | Key Features & Security |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | **VLESS** | `vless://` · Clash · `.conf` | TCP · WS · gRPC · HTTPUpgrade · XHTTP | `TLS` · `REALITY` · `XTLS Vision` · Native PQ Encryption (`mlkem768x25519plus`) |
+| 2 | **VMess** | `vmess://` · Clash · `.conf` | TCP · WS · gRPC · HTTPUpgrade · XHTTP | AEAD (`auto` / `aes-128-gcm` / `chacha20-poly1305`) · `TLS` |
+| 3 | **Trojan / Trojan-Go** | `trojan://` · `trojan-go://` · Clash · `.conf` | TCP · WS · gRPC · HTTPUpgrade · XHTTP | `TLS` · Trojan-Go inner SS AEAD · `H2MUX` multiplexing & padding |
+| 4 | **Shadowsocks** | `ss://` · Clash · `.conf` | TCP · WS (`v2ray-plugin`) | AEAD & `2022-blake3-*` ciphers · `TLS` · Built-in `ShadowTLS v3` |
+| 5 | **ShadowsocksR** | `ssr://` · Clash · `.conf` | TCP | Stream ciphers · SSR protocol & obfs (`http_simple` / `tls1.2_ticket_auth`) |
+| 6 | **AnyTLS** | `anytls://` · Clash · `.conf` | TCP | `TLS` traffic padding anti-probing · ALPN / SNI |
+| 7 | **Hysteria 2** | `hysteria2://` · `hy2://` · Clash · `.conf` | QUIC | Salamander obfs · Dynamic port hopping · Bandwidth control |
+| 8 | **Hysteria v1** | `hysteria://` · `hy://` · Clash · `.conf` | QUIC | Legacy Hysteria v1 QUIC tunnel · Up/Down Mbps shaping |
+| 9 | **TUIC v5** | `tuic://` · Clash · `.conf` | QUIC | `native` / `quic` UDP relay mode · Heartbeat · ALPN / SNI |
+| 10 | **Juicity** | `juicity://` · Clash · `.conf` | QUIC | UUID + password auth · TLS exporter · SHA-256 cert pinning |
+| 11 | **MASQUE** | `masque://` · Clash · `.conf` | HTTP/3 (QUIC) | RFC 9484 `CONNECT-IP` · Bearer token & mTLS · Cloudflare WARP ready |
+| 12 | **NaiveProxy** | `naive://` · `naive+https://` · Clash · `.conf` | HTTP/2 | HTTP/2 + `TLS` with traffic padding anti-censorship |
+| 13 | **HTTP/3** | `http3://` · `naive+quic://` · Clash · `.conf` | HTTP/3 (QUIC) | HTTP/3 `CONNECT` over QUIC · NaiveProxy QUIC padding |
+| 14 | **TrustTunnel** | `trusttunnel://` · `tt://` · Clash · `.conf` | HTTP/2 · HTTP/3 | AdGuard TrustTunnel over `H2` (TLS) & `H3` (QUIC) |
+| 15 | **Sudoku** | `sudoku://` · Clash · `.conf` | TCP · HTTP Mask | AEAD obfuscation · KIP handshake · Pure/packed downlink · Custom tables |
+| 16 | **Snell** | `snell://` · Clash · `.conf` | TCP | Snell v1–v3 lightweight AEAD proxy |
+| 17 | **WireGuard** | `wireguard://` · `wg://` · Clash · `.conf` | UDP | Userspace tunnel · Dual-stack CIDR · Reserved bytes · WARP & MTU |
+| 18 | **Brook** | `brook://` · `brook+ws://` · `brook+wss://` · Clash · `.conf` | TCP · WS · WSS | HKDF-SHA256 + AES-256-GCM · Official & URI formats |
+| 19 | **GOST Relay** | `relay://` · `relay+tls://` · `relay+ws://` · `relay+wss://` · Clash · `.conf` | TCP · WS · WSS | GOST Relay v1 · Optional `TLS` & auth |
+| 20 | **SSH** | `ssh://` · Clash · `.conf` | TCP | `direct-tcpip` forwarding · Password / PEM & OpenSSH key · Host key pinning |
+| 21 | **SOCKS5** | `socks5://` · `socks://` · Clash · `.conf` | TCP | Standard SOCKS5 proxy · Optional username/password |
+| 22 | **SOCKS5-TLS** | `socks5+tls://` · `socks+tls://` · Clash · `.conf` | TCP | TLS-encrypted SOCKS5 proxy · SNI & cert verification |
+| 23 | **HTTP** | `http://` · Clash · `.conf` | TCP | Standard HTTP `CONNECT` proxy · Optional Basic auth |
+| 24 | **HTTPS** | `https://` · Clash · `.conf` | TCP | TLS-encrypted HTTP `CONNECT` proxy |
+| 25 | **HTTP/2** | `http2://` · Clash · `.conf` | HTTP/2 | HTTP/2 `CONNECT` tunnel over `TLS` |
 
 ---
 
