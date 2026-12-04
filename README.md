@@ -11,6 +11,7 @@
 [![UI](https://img.shields.io/badge/Design-Material%203%20Expressive-6750A4?style=flat-square&logo=materialdesign&logoColor=white)](#why-shadowicbm)
 [![Protocols](https://img.shields.io/badge/Protocols-25%20Built--in-00838F?style=flat-square)](#protocols)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a%20%7C%20x86__64-0097A7?style=flat-square)](#build)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)](#license)
 
 **English** · [简体中文](README_ZH.md)
 
@@ -187,3 +188,10 @@ ShadowIcbm/
 ├── docs/assets/                        # Vector logo & documentation assets
 └── scripts/                            # Core cross-compilation, remote build & device verification scripts
 ```
+
+---
+
+<a id="license"></a>
+## 📄 License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
