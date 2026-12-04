@@ -61,7 +61,7 @@ android {
         abi {
             enable splitAbis
             reset()
-            include 'arm64-v8a', 'armeabi-v7a'
+            include 'arm64-v8a', 'armeabi-v7a', 'x86_64'
             universalApk false
         }
     }
@@ -75,7 +75,7 @@ android {
     }
 }
 
-def abiCodes = ['armeabi-v7a': 1, 'arm64-v8a': 2]
+def abiCodes = ['armeabi-v7a': 1, 'arm64-v8a': 2, 'x86_64': 3]
 android.applicationVariants.configureEach { variant ->
     variant.outputs.configureEach { output ->
         def abiFilter = output.getFilter(com.android.build.OutputFile.ABI)

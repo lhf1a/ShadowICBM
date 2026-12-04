@@ -10,7 +10,7 @@
 [![Core](https://img.shields.io/badge/Core-Rust%20%C2%B7%20shoes%200.3.8-CE422B?style=flat-square&logo=rust&logoColor=white)](#architecture)
 [![UI](https://img.shields.io/badge/Design-Material%203%20Expressive-6750A4?style=flat-square&logo=materialdesign&logoColor=white)](#why-shadowicbm)
 [![Protocols](https://img.shields.io/badge/Protocols-25%20Built--in-00838F?style=flat-square)](#protocols)
-[![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-0097A7?style=flat-square)](#build)
+[![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a%20%7C%20x86__64-0097A7?style=flat-square)](#build)
 
 [简体中文](README.md) · **English**
 
@@ -123,7 +123,7 @@ flowchart LR
 # 1. Run unit tests and assemble the Debug APK
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
-# 2. Assemble ABI-split Release APKs (arm64-v8a and armeabi-v7a)
+# 2. Assemble ABI-split Release APKs (arm64-v8a, armeabi-v7a, and x86_64)
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 
 # 3. Assemble a single Universal Release APK (bundles both arm64-v8a & armeabi-v7a)

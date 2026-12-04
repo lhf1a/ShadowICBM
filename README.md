@@ -10,7 +10,7 @@
 [![Core](https://img.shields.io/badge/Core-Rust%20%C2%B7%20shoes%200.3.8-CE422B?style=flat-square&logo=rust&logoColor=white)](#architecture)
 [![UI](https://img.shields.io/badge/Design-Material%203%20Expressive-6750A4?style=flat-square&logo=materialdesign&logoColor=white)](#why-shadowicbm)
 [![Protocols](https://img.shields.io/badge/Protocols-25%20Built--in-00838F?style=flat-square)](#protocols)
-[![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-0097A7?style=flat-square)](#build)
+[![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a%20%7C%20x86__64-0097A7?style=flat-square)](#build)
 
 **简体中文** · [English](README_EN.md)
 
@@ -123,7 +123,7 @@ flowchart LR
 # 1. 运行本地单元测试并构建 Debug APK
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
-# 2. 构建分架构精简 Release APK（生成 arm64-v8a 与 armeabi-v7a 两个独立包）
+# 2. 构建分架构精简 Release APK（生成 arm64-v8a、armeabi-v7a 与 x86_64 三个独立包）
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 
 # 3. 构建全兼容 Universal Release APK（单包同时包含 arm64-v8a 与 armeabi-v7a）

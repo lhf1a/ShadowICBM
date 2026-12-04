@@ -17,7 +17,7 @@ while [[ $# -gt 0 ]]; do
             cat <<'USAGE'
 Usage: scripts/build-remote [--debug|--release]
   --debug    Run unit tests and assemble debug APK (app-debug.apk)
-  --release  Run unit tests and assemble split arm64-v8a & armeabi-v7a release APKs
+  --release  Run unit tests and assemble split arm64-v8a, armeabi-v7a & x86_64 release APKs
 USAGE
             exit 0
             ;;
@@ -88,6 +88,7 @@ fetch_apk() {
 if [[ "$variant" == "release" ]]; then
     fetch_apk "app/build/outputs/apk/release/app-arm64-v8a-release.apk"
     fetch_apk "app/build/outputs/apk/release/app-armeabi-v7a-release.apk"
+    fetch_apk "app/build/outputs/apk/release/app-x86_64-release.apk"
 else
     fetch_apk "app/build/outputs/apk/debug/app-debug.apk"
 fi
