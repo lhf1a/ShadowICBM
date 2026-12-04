@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 10 88 88" width="128" height="128" role="img" aria-label="ShadowICBM Logo">
+  <defs>
+    <clipPath id="squircle">
+      <rect x="10" y="10" width="88" height="88" rx="22" ry="22" />
+    </clipPath>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4F4FB" />
+      <stop offset="100%" stop-color="#D5F1EC" />
+    </linearGradient>
+    <linearGradient id="bodyGrad" x1="54" y1="23" x2="64" y2="69" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26C6DA" />
+      <stop offset="100%" stop-color="#0097A7" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#bgGrad)" />
+    <circle cx="24" cy="24" r="44" fill="#FFFFFF" fill-opacity="0.4" />
+    <circle cx="86" cy="86" r="48" fill="#A8DCE2" fill-opacity="0.33" />
+
+    <!-- Orbital trajectory arc -->
+    <path
+      d="M28,62 A27,27 0 0,0 74,72"
+      fill="none"
+      stroke="#00838F"
+      stroke-opacity="0.35"
+      stroke-width="3.5"
+      stroke-linecap="round" />
+
+    <g transform="rotate(38 54 54)">
+      <!-- Velocity plume -->
+      <path d="M48,69 H60 L56.8,79.5 Q54,84.5 51.2,79.5 Z" fill="#5C6BC0" />
+      <path d="M50.5,69 H57.5 L55.4,76 Q54,79 52.6,76 Z" fill="#4DD0E1" />
+
+      <!-- Stabilizer fins -->
+      <path d="M44.5,53 L36.2,64.2 Q34.8,66.2 35.6,68.2 L36.4,70.2 Q37.1,71.8 39,71.2 L45.5,68.4 Z" fill="#004F5C" />
+      <path d="M63.5,53 L71.8,64.2 Q73.2,66.2 72.4,68.2 L71.6,70.2 Q70.9,71.8 69,71.2 L62.5,68.4 Z" fill="#00838F" />
+
+      <!-- Fuselage -->
+      <path d="M54,23 C48.2,29.5 44.5,38.5 44.5,48.5 V65.5 Q44.5,69 48,69 H54 Z" fill="#00606F" />
+      <path d="M54,23 C59.8,29.5 63.5,38.5 63.5,48.5 V65.5 Q63.5,69 60,69 H54 Z" fill="url(#bodyGrad)" />
+
+      <!-- Emblem disc & trefoil -->
+      <circle cx="54" cy="48.5" r="7.2" fill="#FFD54F" />
+      <path
+        d="M54.00,47.25 A1.25,1.25 0 1,0 54.00,49.75 A1.25,1.25 0 1,0 54.00,47.25 Z M55.12,46.55 L56.90,43.48 A5.80,5.80 0 0,1 59.80,48.50 L56.25,48.50 A2.25,2.25 0 0,0 55.12,46.55 Z M55.12,50.45 L56.90,53.52 A5.80,5.80 0 0,1 51.10,53.52 L52.88,50.45 A2.25,2.25 0 0,0 55.12,50.45 Z M51.75,48.50 L48.20,48.50 A5.80,5.80 0 0,1 51.10,43.48 L52.88,46.55 A2.25,2.25 0 0,0 51.75,48.50 Z"
+        fill="#00323B" />
+    </g>
+  </g>
+
+  <rect
+    x="10.5"
+    y="10.5"
+    width="87"
+    height="87"
+    rx="21.5"
+    ry="21.5"
+    fill="none"
+    stroke="#00838F"
+    stroke-opacity="0.16"
+    stroke-width="1" />
+</svg>

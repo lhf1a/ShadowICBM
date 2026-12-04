@@ -90,12 +90,17 @@ public final class AddNodeActivity extends AppScreen {
                     new ScanContract(),
                     r -> {
                         if (r.getContents() != null) {
-                            if (isSubscriptionScan(r.getContents())) {
+                            SubscriptionFeed.ScannedSubscription sub =
+                                    SubscriptionFeed.parseScanLink(r.getContents());
+                            if (sub != null) {
                                 type = SUB;
                                 editingSubscription = false;
-                                draft().putString("url", r.getContents().trim());
+                                draft().putString("url", sub.url);
+                                if (!sub.name.isEmpty()) draft().putString("name", sub.name);
                                 showForm();
-                            } else openImport(r.getContents());
+                            } else {
+                                openImport(NodeLinks.unwrapScanLink(r.getContents()));
+                            }
                         } else if (r.getOriginalIntent() != null
                                 && r.getOriginalIntent()
                                         .getBooleanExtra("MISSING_CAMERA_PERMISSION", false)) {
@@ -129,6 +134,9 @@ public final class AddNodeActivity extends AppScreen {
             case "HTTP2": return R.drawable.ic_proto_http2;
             case "HTTP3": return R.drawable.ic_proto_http3;
             case "NaiveProxy": return R.drawable.ic_proto_naive;
+            case "SSH": return R.drawable.ic_proto_ssh;
+            case "TrustTunnel": return R.drawable.ic_proto_trusttunnel;
+            case "Sudoku": return R.drawable.ic_proto_sudoku;
             default: return R.drawable.ic_nodes;
         }
     }
@@ -158,6 +166,9 @@ public final class AddNodeActivity extends AppScreen {
             case "HTTP2": return getString(R.string.type_summary_http2);
             case "HTTP3": return getString(R.string.type_summary_http3);
             case "NaiveProxy": return getString(R.string.type_summary_naiveproxy);
+            case "SSH": return getString(R.string.type_summary_ssh);
+            case "TrustTunnel": return getString(R.string.type_summary_trusttunnel);
+            case "Sudoku": return getString(R.string.type_summary_sudoku);
             default: return "";
         }
     }
@@ -173,6 +184,8 @@ public final class AddNodeActivity extends AppScreen {
             case "insecure":
             case "padding":
             case "muxPadding":
+            case "pureDownlink":
+            case "httpMask":
                 return R.drawable.ic_shield;
             case "network":
             case "udpRelayMode":
@@ -186,19 +199,7 @@ public final class AddNodeActivity extends AppScreen {
     }
 
     static boolean isSubscriptionScan(String text) {
-        java.net.URI uri;
-        try {
-            uri = SubscriptionFeed.address(text);
-        } catch (IllegalArgumentException notSubscription) {
-            return false;
-        }
-        if (uri.getPort() == -1 && uri.getRawQuery() == null) return true;
-        try {
-            ProxyNode.parse(text);
-            return false;
-        } catch (IllegalArgumentException notNode) {
-            return true;
-        }
+        return SubscriptionFeed.isSubscriptionScan(text);
     }
 
     @Override
@@ -546,7 +547,7 @@ public final class AddNodeActivity extends AppScreen {
                     getString(R.string.delete_node),
                     R.drawable.ic_trash,
                     () -> {
-                        if (TunnelService.busy()) {
+                        if (isEditingNodeInUse()) {
                             showError(getString(R.string.disconnect_vpn_before_delete_node));
                             return;
                         }
@@ -561,6 +562,16 @@ public final class AddNodeActivity extends AppScreen {
                     });
         }
         updateSave();
+    }
+
+    private boolean isEditingNodeInUse() {
+        if (editingNodeKey == null || !TunnelService.busy()) return false;
+        String active = TunnelService.activeNodeKey;
+        if (active != null) return editingNodeKey.equals(active);
+        try (NodeStore store = new NodeStore(this)) {
+            ProxyNode selected = store.selected();
+            return selected != null && editingNodeKey.equals(selected.key);
+        }
     }
 
     private void typeSelector() {
@@ -633,7 +644,9 @@ public final class AddNodeActivity extends AppScreen {
                                         ? "8388"
                                         : type.equals("Snell")
                                                 ? "6160"
-                                                : type.equals("WireGuard") ? "51820" : "443";
+                                                : type.equals("WireGuard")
+                                                        ? "51820"
+                                                        : type.equals("SSH") ? "22" : "443";
         field("port", getString(R.string.field_port), InputType.TYPE_CLASS_NUMBER, port);
 
         if (type.equals("WireGuard")) {
@@ -956,6 +969,111 @@ public final class AddNodeActivity extends AppScreen {
             field("fp", getString(R.string.field_fingerprint_optional), InputType.TYPE_CLASS_TEXT, "");
             field("alpn", getString(R.string.field_alpn_optional), InputType.TYPE_CLASS_TEXT, "h2");
             yesNoChoice("insecure", getString(R.string.field_skip_cert_verify));
+            return;
+        }
+
+        if (type.equals("SSH")) {
+            field("user", getString(R.string.field_username), InputType.TYPE_CLASS_TEXT, "");
+            field(
+                    "password",
+                    getString(R.string.field_password_optional),
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    "");
+            field(
+                    "sshPrivateKey",
+                    getString(R.string.field_ssh_private_key_optional),
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                    "");
+            field(
+                    "passphrase",
+                    getString(R.string.field_ssh_passphrase_optional),
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    "");
+            field(
+                    "hostKey",
+                    getString(R.string.field_ssh_host_key_optional),
+                    InputType.TYPE_CLASS_TEXT,
+                    "");
+            field(
+                    "clientVersion",
+                    getString(R.string.field_ssh_client_version_optional),
+                    InputType.TYPE_CLASS_TEXT,
+                    "");
+            return;
+        }
+
+        if (type.equals("TrustTunnel")) {
+            choice(
+                    "network",
+                    getString(R.string.field_transport),
+                    new String[] {"http2", "http3"},
+                    "http2");
+            field("user", getString(R.string.field_username_optional), InputType.TYPE_CLASS_TEXT, "");
+            field(
+                    "password",
+                    getString(R.string.field_password_optional),
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    "");
+            field("sni", getString(R.string.field_sni_optional), InputType.TYPE_CLASS_TEXT, "");
+            field("fp", getString(R.string.field_fingerprint_optional), InputType.TYPE_CLASS_TEXT, "");
+            field("alpn", getString(R.string.field_alpn_optional), InputType.TYPE_CLASS_TEXT, "");
+            yesNoChoice("insecure", getString(R.string.field_skip_cert_verify));
+            return;
+        }
+
+        if (type.equals("Sudoku")) {
+            field(
+                    "password",
+                    getString(R.string.field_sudoku_key),
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    "");
+            choice(
+                    "method",
+                    getString(R.string.field_encryption),
+                    NodeLinks.SUDOKU_AEAD_METHODS,
+                    NodeLinks.SUDOKU_AEAD_METHODS[0]);
+            choice(
+                    "tableType",
+                    getString(R.string.field_sudoku_table_type),
+                    NodeLinks.SUDOKU_TABLE_TYPES,
+                    NodeLinks.SUDOKU_TABLE_TYPES[0]);
+            choice(
+                    "pureDownlink",
+                    getString(R.string.field_sudoku_pure_downlink),
+                    new String[] {"true", "false"},
+                    new String[] {getString(R.string.choice_yes), getString(R.string.choice_no)},
+                    "true");
+            choice(
+                    "httpMask",
+                    getString(R.string.field_sudoku_http_mask),
+                    new String[] {"true", "false"},
+                    new String[] {getString(R.string.choice_yes), getString(R.string.choice_no)},
+                    "true");
+            field(
+                    "paddingMin",
+                    getString(R.string.field_sudoku_padding_min),
+                    InputType.TYPE_CLASS_NUMBER,
+                    "5");
+            field(
+                    "paddingMax",
+                    getString(R.string.field_sudoku_padding_max),
+                    InputType.TYPE_CLASS_NUMBER,
+                    "15");
+            field(
+                    "customTable",
+                    getString(R.string.field_sudoku_custom_table_optional),
+                    InputType.TYPE_CLASS_TEXT,
+                    "");
+            field(
+                    "httpMaskHost",
+                    getString(R.string.field_sudoku_http_mask_host_optional),
+                    InputType.TYPE_CLASS_TEXT,
+                    "");
+            field(
+                    "httpMaskPath",
+                    getString(R.string.field_sudoku_http_mask_path_optional),
+                    InputType.TYPE_CLASS_TEXT,
+                    "");
             return;
         }
 

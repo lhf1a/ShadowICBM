@@ -44,7 +44,7 @@ final class ProxyNode {
     }
 
     static ProxyNode parse(String link) {
-        String text = link.trim();
+        String text = NodeLinks.unwrapScanLink(link).trim();
         if (text.length() > 16384)
             throw new IllegalArgumentException(
                     NodeLinks.tr("Share link exceeds 16 KiB", "单条分享链接超过 16 KiB"));
@@ -63,23 +63,23 @@ final class ProxyNode {
     }
 
     String description() {
-        if (protocol.equals("WireGuard")) return "WG · UDP";
+        if (protocol.equals("WireGuard")) return "WG / UDP";
         JsonObject proto = outbound.getAsJsonObject("protocol");
         if (protocol.equals("Hysteria2")) {
             boolean insecure =
                     outbound.has("quic_settings")
                             && outbound.getAsJsonObject("quic_settings").has("verify")
                             && !outbound.getAsJsonObject("quic_settings").get("verify").getAsBoolean();
-            String base = proto.has("obfs") ? "HY2 · OBFS · TLS" : "HY2 · QUIC · TLS";
-            if (proto.has("hopping")) base = base + " · HOP";
-            return insecure ? base + " · SCV" : base;
+            String base = proto.has("obfs") ? "HY2 / OBFS / TLS" : "HY2 / QUIC / TLS";
+            if (proto.has("hopping")) base = base + " / HOP";
+            return insecure ? base + " / SCV" : base;
         }
         if (protocol.equals("TUIC")) {
             boolean insecure =
                     outbound.has("quic_settings")
                             && outbound.getAsJsonObject("quic_settings").has("verify")
                             && !outbound.getAsJsonObject("quic_settings").get("verify").getAsBoolean();
-            return insecure ? "TUIC · QUIC · TLS · SCV" : "TUIC · QUIC · TLS";
+            return insecure ? "TUIC / QUIC / TLS / SCV" : "TUIC / QUIC / TLS";
         }
         if (protocol.equals("Juicity")) {
             JsonObject quic =
@@ -89,8 +89,8 @@ final class ProxyNode {
             boolean insecure =
                     quic != null && quic.has("verify") && !quic.get("verify").getAsBoolean();
             boolean pinned = quic != null && quic.has("server_fingerprints");
-            String base = pinned ? "JUICITY · QUIC · PIN" : "JUICITY · QUIC · TLS";
-            return insecure ? base + " · SCV" : base;
+            String base = pinned ? "JUICITY / QUIC / PIN" : "JUICITY / QUIC / TLS";
+            return insecure ? base + " / SCV" : base;
         }
         if (protocol.equals("HTTP3")) {
             JsonObject quic =
@@ -100,8 +100,8 @@ final class ProxyNode {
             boolean insecure =
                     quic != null && quic.has("verify") && !quic.get("verify").getAsBoolean();
             boolean pad = proto.has("padding") && proto.get("padding").getAsBoolean();
-            String base = pad ? "HTTP3 · QUIC · PAD" : "HTTP3 · QUIC · TLS";
-            return insecure ? base + " · SCV" : base;
+            String base = pad ? "HTTP3 / QUIC / PAD" : "HTTP3 / QUIC / TLS";
+            return insecure ? base + " / SCV" : base;
         }
         if (protocol.equals("MASQUE")) {
             JsonObject quic =
@@ -111,43 +111,68 @@ final class ProxyNode {
             boolean insecure =
                     quic != null && quic.has("verify") && !quic.get("verify").getAsBoolean();
             boolean mtls = quic != null && quic.has("key");
-            String base = mtls ? "MASQUE · H3 · mTLS" : "MASQUE · H3 · IP";
-            return insecure ? base + " · SCV" : base;
+            String base = mtls ? "MASQUE / H3 / mTLS" : "MASQUE / H3 / IP";
+            return insecure ? base + " / SCV" : base;
         }
         if (protocol.equals("Hysteria")) {
             boolean insecure =
                     outbound.has("quic_settings")
                             && outbound.getAsJsonObject("quic_settings").has("verify")
                             && !outbound.getAsJsonObject("quic_settings").get("verify").getAsBoolean();
-            return insecure ? "HY1 · QUIC · TLS · SCV" : "HY1 · QUIC · TLS";
+            return insecure ? "HY1 / QUIC / TLS / SCV" : "HY1 / QUIC / TLS";
         }
         if (protocol.equals("ShadowsocksR")) {
             String obfs = proto.has("obfs") ? proto.get("obfs").getAsString() : "plain";
             return obfs.equals("plain")
-                    ? "SSR · TCP"
-                    : "SSR · " + obfs.toUpperCase(Locale.ROOT);
+                    ? "SSR / TCP"
+                    : "SSR / " + obfs.toUpperCase(Locale.ROOT);
         }
-        if (protocol.equals("Snell")) return "SNELL · TCP";
+        if (protocol.equals("Snell")) return "SNELL / TCP";
+        if (protocol.equals("SSH")) return "SSH / TCP";
+        if (protocol.equals("TrustTunnel")) {
+            boolean isH3 =
+                    outbound.has("transport")
+                            && "quic".equals(outbound.get("transport").getAsString());
+            if (isH3) {
+                JsonObject quic =
+                        outbound.has("quic_settings")
+                                ? outbound.getAsJsonObject("quic_settings")
+                                : null;
+                boolean insecure =
+                        quic != null
+                                && quic.has("verify")
+                                && !quic.get("verify").getAsBoolean();
+                return insecure ? "TRUSTTUNNEL / H3 / SCV" : "TRUSTTUNNEL / H3";
+            }
+            boolean insecure = proto.has("verify") && !proto.get("verify").getAsBoolean();
+            return insecure ? "TRUSTTUNNEL / H2 / SCV" : "TRUSTTUNNEL / H2";
+        }
+        if (protocol.equals("Sudoku")) {
+            boolean pure =
+                    !proto.has("enable_pure_downlink")
+                            || proto.get("enable_pure_downlink").getAsBoolean();
+            return pure ? "SUDOKU / PURE" : "SUDOKU / PACKED";
+        }
         String outerType = proto.get("type").getAsString();
         boolean insecure =
                 outerType.equals("tls")
                         && proto.has("verify")
                         && !proto.get("verify").getAsBoolean();
-        String scv = insecure ? " · SCV" : "";
-        if (protocol.equals("AnyTLS")) return "ANYTLS · TLS" + scv;
-        if (protocol.equals("HTTPS")) return "HTTPS · TLS" + scv;
-        if (protocol.equals("HTTP2")) return "HTTP2 · TLS" + scv;
-        if (protocol.equals("NaiveProxy")) return "NAIVE · H2 · TLS" + scv;
-        if (protocol.equals("SOCKS5-TLS")) return "SOCKS5 · TLS" + scv;
+        String scv = insecure ? " / SCV" : "";
+        if (protocol.equals("AnyTLS")) return "ANYTLS / TLS" + scv;
+        if (protocol.equals("HTTPS")) return "HTTPS / TLS" + scv;
+        if (protocol.equals("HTTP2")) return "HTTP2 / TLS" + scv;
+        if (protocol.equals("NaiveProxy")) return "NAIVE / H2 / TLS" + scv;
+        if (protocol.equals("SOCKS5-TLS")) return "SOCKS5 / TLS" + scv;
         JsonObject inner = proto;
         while (inner.has("protocol") && inner.get("protocol").isJsonObject()) {
             inner = inner.getAsJsonObject("protocol");
         }
         String enc = "";
-        if (protocol.equals("VLESS") && inner.has("encryption")) enc = " · ENC";
+        if (protocol.equals("VLESS") && inner.has("encryption")) enc = " / ENC";
         if (protocol.equals("Trojan")) {
-            if (inner.has("shadowsocks")) enc += " · SS";
-            if (inner.has("h2mux")) enc += " · MUX";
+            if (inner.has("shadowsocks")) enc += " / SS";
+            if (inner.has("h2mux")) enc += " / MUX";
         }
         String protoCode;
         switch (protocol) {
@@ -167,11 +192,11 @@ final class ProxyNode {
                 protoCode = protocol.toUpperCase(Locale.ROOT);
                 break;
         }
-        if (outerType.equals("shadowtls")) return protoCode + " · SHADOWTLS";
+        if (outerType.equals("shadowtls")) return protoCode + " / SHADOWTLS";
         String mode =
                 outerType.equals("reality")
-                        ? " · REALITY"
-                        : outerType.equals("tls") ? " · TLS" : "";
+                        ? " / REALITY"
+                        : outerType.equals("tls") ? " / TLS" : "";
         String netLabel;
         switch (transport) {
             case "ws":
@@ -190,7 +215,7 @@ final class ProxyNode {
                 netLabel = "TCP";
                 break;
         }
-        return protoCode + " · " + netLabel + mode + enc + scv;
+        return protoCode + " / " + netLabel + mode + enc + scv;
     }
 
     String config() {
@@ -360,6 +385,74 @@ final class ProxyNode {
         if (protocol.equals("Snell")) {
             fields.put("method", proto.get("cipher").getAsString());
             fields.put("password", proto.get("password").getAsString());
+            return fields;
+        }
+        if (protocol.equals("SSH")) {
+            fields.put("user", proto.get("username").getAsString());
+            if (proto.has("password")) fields.put("password", proto.get("password").getAsString());
+            if (proto.has("private_key"))
+                fields.put("sshPrivateKey", proto.get("private_key").getAsString());
+            if (proto.has("private_key_passphrase"))
+                fields.put("passphrase", proto.get("private_key_passphrase").getAsString());
+            if (proto.has("host_key"))
+                fields.put("hostKey", joinArray(proto.getAsJsonArray("host_key")));
+            if (proto.has("client_version"))
+                fields.put("clientVersion", proto.get("client_version").getAsString());
+            return fields;
+        }
+        if (protocol.equals("TrustTunnel")) {
+            boolean isH3 =
+                    outbound.has("transport")
+                            && "quic".equals(outbound.get("transport").getAsString());
+            fields.put("network", isH3 ? "http3" : "http2");
+            JsonObject sec =
+                    isH3
+                            ? (outbound.has("quic_settings")
+                                    ? outbound.getAsJsonObject("quic_settings")
+                                    : null)
+                            : proto;
+            JsonObject inner =
+                    isH3
+                            ? proto
+                            : (proto.has("protocol") && proto.get("protocol").isJsonObject()
+                                    ? proto.getAsJsonObject("protocol")
+                                    : proto);
+            if (inner.has("username")) fields.put("user", inner.get("username").getAsString());
+            if (inner.has("password")) fields.put("password", inner.get("password").getAsString());
+            if (sec != null) {
+                if (sec.has("sni_hostname"))
+                    fields.put("sni", sec.get("sni_hostname").getAsString());
+                if (sec.has("alpn_protocols"))
+                    fields.put("alpn", joinArray(sec.getAsJsonArray("alpn_protocols")));
+                if (sec.has("verify") && !sec.get("verify").getAsBoolean())
+                    fields.put("insecure", "true");
+            }
+            String fp = extractFingerprint(link);
+            if (!fp.isEmpty()) fields.put("fp", fp);
+            return fields;
+        }
+        if (protocol.equals("Sudoku")) {
+            fields.put("password", proto.get("key").getAsString());
+            if (proto.has("aead_method"))
+                fields.put("method", proto.get("aead_method").getAsString());
+            if (proto.has("table_type"))
+                fields.put("tableType", proto.get("table_type").getAsString());
+            boolean pure =
+                    !proto.has("enable_pure_downlink")
+                            || proto.get("enable_pure_downlink").getAsBoolean();
+            fields.put("pureDownlink", pure ? "true" : "false");
+            if (proto.has("padding_min"))
+                fields.put("paddingMin", proto.get("padding_min").getAsString());
+            if (proto.has("padding_max"))
+                fields.put("paddingMax", proto.get("padding_max").getAsString());
+            if (proto.has("custom_table"))
+                fields.put("customTable", proto.get("custom_table").getAsString());
+            boolean mask = !proto.has("http_mask") || proto.get("http_mask").getAsBoolean();
+            fields.put("httpMask", mask ? "true" : "false");
+            if (proto.has("http_mask_host"))
+                fields.put("httpMaskHost", proto.get("http_mask_host").getAsString());
+            if (proto.has("http_mask_path_root"))
+                fields.put("httpMaskPath", proto.get("http_mask_path_root").getAsString());
             return fields;
         }
         if (protocol.equals("MASQUE")) {

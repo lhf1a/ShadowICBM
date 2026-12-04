@@ -108,7 +108,7 @@ public final class AddNodeModel extends AndroidViewModel {
     void delete(String key) {
         Result last = state.getValue();
         if (last != null && last.busy) return;
-        if (TunnelService.busy()) {
+        if (TunnelService.busy() && key != null && key.equals(TunnelService.activeNodeKey)) {
             state.setValue(
                     new Result(false, false, str(R.string.disconnect_vpn_before_delete_node)));
             return;
@@ -118,6 +118,15 @@ public final class AddNodeModel extends AndroidViewModel {
                 () -> {
                     try (NodeStore store = new NodeStore(getApplication())) {
                         if (closed) return;
+                        ProxyNode selected = store.selected();
+                        if (TunnelService.isNodeInUse(key, selected == null ? null : selected.key)) {
+                            state.postValue(
+                                    new Result(
+                                            false,
+                                            false,
+                                            str(R.string.disconnect_vpn_before_delete_node)));
+                            return;
+                        }
                         store.removeNodes(key);
                         state.postValue(new Result(false, true, str(R.string.node_deleted)));
                     } catch (RuntimeException e) {

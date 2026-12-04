@@ -264,7 +264,7 @@ final class VmessNode {
         if (transport.equals("websocket")) transport = "ws";
         if (transport.equals("none")) transport = "tcp";
         data.addProperty("net", transport);
-        data.addProperty("host", options.getOrDefault("obfsParam", ""));
+        data.addProperty("host", NodeLinks.extractObfsHost(options.getOrDefault("obfsParam", "")));
         data.addProperty("path", options.getOrDefault("path", "/"));
         data.addProperty("sni", options.getOrDefault("peer", options.getOrDefault("sni", "")));
         data.addProperty("tls", flag(options.getOrDefault("tls", "0")) ? "tls" : "none");

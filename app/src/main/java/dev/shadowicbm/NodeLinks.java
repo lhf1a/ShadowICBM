@@ -58,6 +58,17 @@ final class NodeLinks {
         "http_post",
         "tls1.2_ticket_auth"
     };
+    static final String[] SUDOKU_AEAD_METHODS = {
+        "chacha20-poly1305",
+        "aes-128-gcm",
+        "none"
+    };
+    static final String[] SUDOKU_TABLE_TYPES = {
+        "prefer_entropy",
+        "prefer_ascii",
+        "up_ascii_down_entropy",
+        "up_entropy_down_ascii"
+    };
     static final String[] TRANSPORTS = {"tcp", "ws", "httpupgrade", "grpc", "xhttp"};
     static final String[] TYPES = {
         "Subscribe",
@@ -76,6 +87,9 @@ final class NodeLinks {
         "WireGuard",
         "Brook",
         "Relay",
+        "SSH",
+        "TrustTunnel",
+        "Sudoku",
         "SOCKS5",
         "SOCKS5-TLS",
         "HTTP",
@@ -114,11 +128,44 @@ final class NodeLinks {
     static String base64(String text) {
         try {
             return new String(
-                    Base64.getDecoder().decode(text.replace('-', '+').replace('_', '/')),
+                    Base64.getDecoder().decode(text.trim().replace('-', '+').replace('_', '/')),
                     StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
             throw invalid(tr("Invalid Base64 encoding", "Base64 编码无效"));
         }
+    }
+
+    static String unwrapScanLink(String text) {
+        if (text == null) return "";
+        String t = text.trim();
+        if (t.regionMatches(true, 0, "shadowrocket://add/", 0, 19)) {
+            String inner = t.substring(19).trim();
+            if (inner.regionMatches(true, 0, "sub%3A", 0, 6)
+                    || inner.regionMatches(true, 0, "http%3A", 0, 7)
+                    || inner.regionMatches(true, 0, "https%3A", 0, 8)) {
+                return decode(inner);
+            }
+            return inner;
+        }
+        return t;
+    }
+
+    static String extractObfsHost(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                JsonObject obj = com.google.gson.JsonParser.parseString(trimmed).getAsJsonObject();
+                if (obj.has("Host") && obj.get("Host").isJsonPrimitive()) {
+                    return obj.get("Host").getAsString().trim();
+                }
+                if (obj.has("host") && obj.get("host").isJsonPrimitive()) {
+                    return obj.get("host").getAsString().trim();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return trimmed;
     }
 
     static IllegalArgumentException invalid(String message) {
@@ -150,7 +197,9 @@ final class NodeLinks {
 
     static String normalizeTransport(String raw) {
         String net = raw == null ? "tcp" : raw.trim().toLowerCase(Locale.ROOT);
-        if (net.isEmpty() || net.equals("raw") || net.equals("original")) return "tcp";
+        if (net.isEmpty() || net.equals("none") || net.equals("raw") || net.equals("original"))
+            return "tcp";
+        if (net.equals("websocket")) return "ws";
         if (net.equals("splithttp")) return "xhttp";
         return net;
     }
@@ -447,7 +496,8 @@ final class NodeLinks {
                                         "Hysteria",
                                         "TUIC",
                                         "Juicity",
-                                        "MASQUE")
+                                        "MASQUE",
+                                        "TrustTunnel")
                                         .contains(type)
                                 ? "tls"
                                 : "none");
@@ -816,6 +866,67 @@ final class NodeLinks {
             if (!reserved.isEmpty()) query.put("reserved", reserved);
             String mtu = fields.getOrDefault("mtu", "1280").trim();
             if (!mtu.isEmpty()) query.put("mtu", mtu);
+        } else if (type.equals("SSH")) {
+            scheme = "ssh";
+            if (user.isEmpty()) throw invalid(tr("Enter SSH username", "请填写 SSH 用户名"));
+            String sshKey = fields.getOrDefault("sshPrivateKey", "").trim();
+            if (password.isEmpty() && sshKey.isEmpty()) {
+                throw invalid(
+                        tr(
+                                "Enter SSH password or private key",
+                                "请填写 SSH 密码或私钥"));
+            }
+            auth = password.isEmpty() ? encode(user) + "@" : encode(user) + ":" + encode(password) + "@";
+            if (!sshKey.isEmpty()) query.put("private_key", sshKey);
+            String pass = fields.getOrDefault("passphrase", "");
+            if (!pass.isEmpty()) query.put("passphrase", pass);
+            String hostKey = fields.getOrDefault("hostKey", "").trim();
+            if (!hostKey.isEmpty()) query.put("host_key", hostKey);
+            String clientVer = fields.getOrDefault("clientVersion", "").trim();
+            if (!clientVer.isEmpty()) query.put("client_version", clientVer);
+        } else if (type.equals("TrustTunnel")) {
+            scheme = "trusttunnel";
+            if (user.isEmpty() && !password.isEmpty())
+                throw invalid(tr("Username is required when a password is set", "填写密码时也需要填写用户名"));
+            auth = user.isEmpty() ? "" : encode(user) + ":" + encode(password) + "@";
+            String ttNet = fields.getOrDefault("network", "http2").trim().toLowerCase(Locale.ROOT);
+            if (ttNet.equals("h3") || ttNet.equals("quic") || ttNet.equals("http3")) {
+                query.put("proto", "http3");
+            }
+            for (String key : new String[] {"sni", "alpn", "fp"}) {
+                String value = fields.getOrDefault(key, "");
+                if (!value.isEmpty()) query.put(key, value);
+            }
+            if (insecure) query.put("insecure", "1");
+        } else if (type.equals("Sudoku")) {
+            scheme = "sudoku";
+            String key = fields.getOrDefault("password", fields.getOrDefault("key", "")).trim();
+            if (key.isEmpty()) throw invalid(tr("Enter Sudoku key", "请填写 Sudoku 密钥"));
+            auth = encode(key) + "@";
+            String aead = normalizeSudokuAead(fields.getOrDefault("method", SUDOKU_AEAD_METHODS[0]));
+            query.put("aead", aead);
+            String tableType = normalizeSudokuTableType(fields.getOrDefault("tableType", SUDOKU_TABLE_TYPES[0]));
+            query.put("table_type", tableType);
+            String pureRaw = fields.getOrDefault("pureDownlink", "true").trim();
+            boolean pure = !pureRaw.equalsIgnoreCase("false")
+                    && !pureRaw.equals("0")
+                    && !pureRaw.equals("否");
+            query.put("pure_downlink", pure ? "1" : "0");
+            String maskRaw = fields.getOrDefault("httpMask", "true").trim();
+            boolean mask = !maskRaw.equalsIgnoreCase("false")
+                    && !maskRaw.equals("0")
+                    && !maskRaw.equals("否");
+            query.put("http_mask", mask ? "1" : "0");
+            String pMin = fields.getOrDefault("paddingMin", "5").trim();
+            if (!pMin.isEmpty() && !pMin.equals("5")) query.put("padding_min", pMin);
+            String pMax = fields.getOrDefault("paddingMax", "15").trim();
+            if (!pMax.isEmpty() && !pMax.equals("15")) query.put("padding_max", pMax);
+            String customTable = fields.getOrDefault("customTable", "").trim();
+            if (!customTable.isEmpty()) query.put("custom_table", customTable);
+            String maskHost = fields.getOrDefault("httpMaskHost", "").trim();
+            if (!maskHost.isEmpty()) query.put("http_mask_host", maskHost);
+            String maskPath = fields.getOrDefault("httpMaskPath", "").trim();
+            if (!maskPath.isEmpty()) query.put("http_mask_path", maskPath);
         } else if (type.equals("SOCKS5")
                 || type.equals("SOCKS5-TLS")
                 || type.equals("HTTP")
@@ -851,6 +962,7 @@ final class NodeLinks {
     }
 
     static ProxyNode parse(String text) {
+        text = unwrapScanLink(text).trim();
         int sep = text.indexOf("://");
         if (sep <= 0) throw invalid(tr("Enter a node share link", "请输入节点分享链接"));
         String scheme = text.substring(0, sep).toLowerCase(Locale.ROOT);
@@ -878,6 +990,10 @@ final class NodeLinks {
                         "relay+tls",
                         "relay+ws",
                         "relay+wss",
+                        "ssh",
+                        "trusttunnel",
+                        "tt",
+                        "sudoku",
                         "socks",
                         "socks5",
                         "socks5+tls",
@@ -893,6 +1009,14 @@ final class NodeLinks {
         if (scheme.equals("ssr")) {
             return parseSsr(text);
         }
+        if (scheme.equals("sudoku")) {
+            String withoutScheme = text.substring(sep + 3);
+            int hash = withoutScheme.indexOf('#');
+            String body = hash >= 0 ? withoutScheme.substring(0, hash) : withoutScheme;
+            if (!body.contains("@") && !body.contains(":")) {
+                return parseSudokuShortLink(text);
+            }
+        }
         if (scheme.equals("brook")
                 && (text.regionMatches(true, 8, "server?", 0, 7)
                         || text.regionMatches(true, 8, "wsserver?", 0, 9)
@@ -900,6 +1024,7 @@ final class NodeLinks {
             return parseOfficialBrook(text);
         }
         URI uri;
+        boolean shadowrocketBase64 = false;
         try {
             String normalized = text;
             if (scheme.equals("ss")) {
@@ -919,6 +1044,52 @@ final class NodeLinks {
                                     + credentials
                                     + legacy.substring(at)
                                     + (parts.length == 2 ? "#" + parts[1] : "");
+                }
+            } else if (scheme.equals("vless")) {
+                String rest = text.substring(sep + 3);
+                int qIdx = rest.indexOf('?');
+                int hIdx = rest.indexOf('#');
+                int cut =
+                        qIdx >= 0 && hIdx >= 0
+                                ? Math.min(qIdx, hIdx)
+                                : (qIdx >= 0 ? qIdx : hIdx);
+                String authorityPart = cut >= 0 ? rest.substring(0, cut) : rest;
+                String suffix = cut >= 0 ? rest.substring(cut) : "";
+                if (!authorityPart.contains("@")) {
+                    String decoded = base64(authorityPart);
+                    int at = decoded.lastIndexOf('@');
+                    if (at >= 1) {
+                        String userPart = decoded.substring(0, at);
+                        int colon = userPart.indexOf(':');
+                        String uuid = colon >= 0 ? userPart.substring(colon + 1) : userPart;
+                        normalized = "vless://" + uuid + decoded.substring(at) + suffix;
+                        shadowrocketBase64 = true;
+                    }
+                }
+            } else if (scheme.equals("socks")
+                    || scheme.equals("socks5")
+                    || scheme.equals("http")
+                    || scheme.equals("https")) {
+                String rest = text.substring(sep + 3);
+                int qIdx = rest.indexOf('?');
+                int hIdx = rest.indexOf('#');
+                int cut =
+                        qIdx >= 0 && hIdx >= 0
+                                ? Math.min(qIdx, hIdx)
+                                : (qIdx >= 0 ? qIdx : hIdx);
+                String authorityPart = cut >= 0 ? rest.substring(0, cut) : rest;
+                String suffix = cut >= 0 ? rest.substring(cut) : "";
+                if (!authorityPart.contains("@")
+                        && !authorityPart.contains(":")
+                        && !authorityPart.contains(".")) {
+                    try {
+                        String decoded = base64(authorityPart);
+                        if (decoded.contains(":")) {
+                            normalized = scheme + "://" + decoded + suffix;
+                            shadowrocketBase64 = true;
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                    }
                 }
             }
             uri = URI.create(normalized);
@@ -947,8 +1118,12 @@ final class NodeLinks {
                         || scheme.equals("masque")
                         || scheme.equals("brook+wss")
                         || scheme.equals("relay+tls")
-                        || scheme.equals("relay+wss")))
+                        || scheme.equals("relay+wss")
+                        || scheme.equals("trusttunnel")
+                        || scheme.equals("tt")
+                        || scheme.equals("sudoku")))
             endpointPort = 443;
+        if (endpointPort == -1 && scheme.equals("ssh")) endpointPort = 22;
         if (endpointPort == -1 && (scheme.equals("wireguard") || scheme.equals("wg")))
             endpointPort = 51820;
         int port = port(String.valueOf(endpointPort));
@@ -968,6 +1143,15 @@ final class NodeLinks {
                 String[] kv = pair.split("=", 2);
                 q.put(decode(kv[0]), kv.length == 2 ? decode(kv[1]) : "");
             }
+        if (uri.getRawFragment() == null && !q.getOrDefault("remarks", "").isEmpty()) {
+            name = q.get("remarks");
+            if (name.chars().anyMatch(Character::isISOControl))
+                throw invalid(tr("Remarks contain invalid characters", "备注含无效字符"));
+        }
+        if (!q.containsKey("host") && q.containsKey("obfsParam")) {
+            String obfsHost = extractObfsHost(q.get("obfsParam"));
+            if (!obfsHost.isEmpty()) q.put("host", obfsHost);
+        }
         String rawAuth = uri.getRawUserInfo() == null ? "" : uri.getRawUserInfo();
 
         if (scheme.equals("ss")) {
@@ -1015,13 +1199,25 @@ final class NodeLinks {
         if (scheme.equals("wireguard") || scheme.equals("wg")) {
             return parseWireGuard(text, name, address, port, rawAuth, q);
         }
+        if (scheme.equals("ssh")) {
+            return parseSsh(text, name, address, port, rawAuth, q);
+        }
+        if (scheme.equals("trusttunnel") || scheme.equals("tt")) {
+            return parseTrustTunnel(text, name, address, port, rawAuth, q);
+        }
+        if (scheme.equals("sudoku")) {
+            return parseSudokuUri(text, name, address, port, rawAuth, q);
+        }
 
-        if (scheme.equals("http") && !Set.of("security").containsAll(q.keySet()))
+        if (scheme.equals("http")
+                && !shadowrocketBase64
+                && !Set.of("security").containsAll(q.keySet()))
             throw invalid(
                     tr(
                             "Proxy URL has unknown parameters; use Subscribe for subscriptions",
                             "代理地址含未知参数，订阅请使用订阅类型"));
         if (scheme.equals("https")
+                && !shadowrocketBase64
                 && !Set.of(
                                 "sni",
                                 "security",
@@ -1036,6 +1232,9 @@ final class NodeLinks {
                     tr(
                             "Proxy URL has unknown parameters; use Subscribe for subscriptions",
                             "代理地址含未知参数，订阅请使用订阅类型"));
+        if (shadowrocketBase64 && scheme.equals("http") && parseOptionalBool(q, "tls")) {
+            scheme = "https";
+        }
         String headerType = q.getOrDefault("headerType", "none");
         if (!headerType.equals("none") && !headerType.equals("gun") && !headerType.equals("multi"))
             throw invalid(tr("Unsupported transport camouflage type", "暂不支持此传输伪装类型"));
@@ -1056,7 +1255,7 @@ final class NodeLinks {
         boolean tunnel = scheme.equals("vless") || trojanScheme;
         boolean socksTlsScheme = scheme.equals("socks5+tls") || scheme.equals("socks+tls");
         boolean socksScheme = scheme.equals("socks") || scheme.equals("socks5") || socksTlsScheme;
-        String net = normalizeTransport(q.getOrDefault("type", "tcp"));
+        String net = normalizeTransport(q.getOrDefault("type", q.getOrDefault("obfs", "tcp")));
         if (!net.equals("tcp")
                 && !(tunnel && Set.of("ws", "httpupgrade", "grpc", "xhttp").contains(net)))
             throw invalid(tr("Unsupported transport type", "不支持此传输方式"));
@@ -1064,13 +1263,29 @@ final class NodeLinks {
                 (scheme.equals("https") || trojanScheme || socksTlsScheme)
                         ? "tls"
                         : "none";
-        String security = q.getOrDefault("security", defaultSecurity).toLowerCase(Locale.ROOT);
+        String security = q.get("security");
+        if (security == null || security.isEmpty()) {
+            if (scheme.equals("vless") && !q.getOrDefault("pbk", "").trim().isEmpty()) {
+                security = "reality";
+            } else if (parseOptionalBool(q, "tls")) {
+                security = "tls";
+            } else {
+                security = defaultSecurity;
+            }
+        } else {
+            security = security.toLowerCase(Locale.ROOT);
+        }
         if (!Set.of("none", "tls", "reality").contains(security)
                 || ((scheme.equals("https") || socksTlsScheme) && !security.equals("tls"))
                 || (socksScheme && security.equals("reality"))
                 || (!tunnel && !scheme.equals("https") && !socksScheme && !security.equals("none")))
             throw invalid(tr("Selected security mode is not supported for this type", "此类型不支持所选安全方式"));
         String flow = q.getOrDefault("flow", "");
+        if (flow.isEmpty()
+                && scheme.equals("vless")
+                && ("1".equals(q.get("xtls")) || "2".equals(q.get("xtls")))) {
+            flow = "xtls-rprx-vision";
+        }
         if (!flow.isEmpty()
                 && !(scheme.equals("vless")
                         && flow.equals("xtls-rprx-vision")
@@ -2334,5 +2549,356 @@ final class NodeLinks {
         outbound.addProperty("address", ProxyNode.formatEndpoint(address, port));
         outbound.add("protocol", proto);
         return new ProxyNode("ShadowsocksR", name, address, port, "tcp", outbound, text);
+    }
+
+    private static String firstNonEmpty(String... values) {
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty()) return value;
+        }
+        return "";
+    }
+
+    private static boolean parseOptionalBoolDefault(
+            Map<String, String> q, boolean defaultValue, String... keys) {
+        for (String key : keys) {
+            if (!q.containsKey(key)) continue;
+            String v = q.get(key).trim().toLowerCase(Locale.ROOT);
+            if (v.isEmpty()) continue;
+            if (v.equals("0") || v.equals("false") || v.equals("no") || v.equals("否")) {
+                return false;
+            }
+            if (v.equals("1") || v.equals("true") || v.equals("yes") || v.equals("是")) {
+                return true;
+            }
+            throw invalid(
+                    tr(
+                            "Parameter " + key + " must be 0/1 or true/false",
+                            key + " 参数须为 0/1 或 true/false"));
+        }
+        return defaultValue;
+    }
+
+    private static String[] splitCredentials(String rawAuth, Map<String, String> q) {
+        String user = "";
+        String password = "";
+        if (rawAuth != null && !rawAuth.isEmpty()) {
+            int colon = rawAuth.indexOf(':');
+            if (colon >= 0) {
+                user = decode(rawAuth.substring(0, colon));
+                password = decode(rawAuth.substring(colon + 1));
+            } else {
+                user = decode(rawAuth);
+            }
+        }
+        if (user.isEmpty()) {
+            user = q.getOrDefault("username", q.getOrDefault("user", ""));
+        }
+        if (password.isEmpty()) {
+            password = q.getOrDefault("password", q.getOrDefault("pass", ""));
+        }
+        return new String[] {user, password};
+    }
+
+    private static ProxyNode parseSsh(
+            String text,
+            String name,
+            String address,
+            int port,
+            String rawAuth,
+            Map<String, String> q) {
+        String[] creds = splitCredentials(rawAuth, q);
+        String user = creds[0].trim();
+        String password = creds[1];
+        String privateKey =
+                q.getOrDefault("private_key", q.getOrDefault("privateKey", q.getOrDefault("pk", "")))
+                        .trim();
+        String passphrase =
+                q.getOrDefault("passphrase", q.getOrDefault("private_key_passphrase", ""));
+        String hostKeyRaw =
+                q.getOrDefault("host_key", q.getOrDefault("hostKey", "")).trim();
+        String clientVersion =
+                q.getOrDefault("client_version", q.getOrDefault("clientVersion", "")).trim();
+
+        if (user.isEmpty()) throw invalid(tr("Enter SSH username", "请填写 SSH 用户名"));
+        if (password.isEmpty() && privateKey.isEmpty()) {
+            throw invalid(
+                    tr(
+                            "Enter SSH password or private key",
+                            "请填写 SSH 密码或私钥"));
+        }
+
+        JsonObject proto = new JsonObject();
+        proto.addProperty("type", "ssh");
+        proto.addProperty("username", user);
+        if (!password.isEmpty()) proto.addProperty("password", password);
+        if (!privateKey.isEmpty()) proto.addProperty("private_key", privateKey);
+        if (!passphrase.isEmpty()) proto.addProperty("private_key_passphrase", passphrase);
+        if (!hostKeyRaw.isEmpty()) {
+            JsonArray keys = new JsonArray();
+            for (String item : hostKeyRaw.split("[,;\n]+")) {
+                String k = item.trim();
+                if (!k.isEmpty()) keys.add(k);
+            }
+            if (keys.size() > 0) proto.add("host_key", keys);
+        }
+        if (!clientVersion.isEmpty()) proto.addProperty("client_version", clientVersion);
+
+        JsonObject outbound = new JsonObject();
+        outbound.addProperty("address", ProxyNode.formatEndpoint(address, port));
+        outbound.add("protocol", proto);
+        return new ProxyNode("SSH", name, address, port, "tcp", outbound, text);
+    }
+
+    private static ProxyNode parseTrustTunnel(
+            String text,
+            String name,
+            String address,
+            int port,
+            String rawAuth,
+            Map<String, String> q) {
+        String[] creds = splitCredentials(rawAuth, q);
+        String user = creds[0];
+        String password = creds[1];
+        if (user.isEmpty() && !password.isEmpty()) {
+            throw invalid(tr("Username is required when a password is set", "填写密码时也需要填写用户名"));
+        }
+
+        String rawProto =
+                firstNonEmpty(
+                                q.get("proto"),
+                                q.get("transport"),
+                                q.get("type"),
+                                q.get("net"),
+                                q.get("mode"),
+                                "http2")
+                        .trim()
+                        .toLowerCase(Locale.ROOT);
+        boolean useH3 =
+                rawProto.equals("h3") || rawProto.equals("http3") || rawProto.equals("quic");
+        if (!useH3 && !rawProto.equals("h2") && !rawProto.equals("http2") && !rawProto.isEmpty()) {
+            throw invalid(
+                    tr(
+                            "Unsupported TrustTunnel transport: " + rawProto,
+                            "暂不支持此 TrustTunnel 传输方式：" + rawProto));
+        }
+
+        String sni = firstNonEmpty(q.get("sni"), q.get("peer"), q.get("servername"), address).trim();
+        boolean insecure = parseInsecure(q);
+        String defaultAlpn = useH3 ? "h3" : "h2";
+        String alpnRaw = q.getOrDefault("alpn", defaultAlpn).trim();
+        JsonArray alpn = new JsonArray();
+        for (String value : (alpnRaw.isEmpty() ? defaultAlpn : alpnRaw).split(",")) {
+            String trimmed = value.trim();
+            if (!trimmed.isEmpty()) alpn.add(trimmed);
+        }
+        if (alpn.size() == 0) alpn.add(defaultAlpn);
+
+        JsonObject inner = new JsonObject();
+        inner.addProperty("type", useH3 ? "trusttunnel_h3" : "trusttunnel");
+        if (!user.isEmpty()) inner.addProperty("username", user);
+        if (!password.isEmpty()) inner.addProperty("password", password);
+
+        JsonObject outbound = new JsonObject();
+        outbound.addProperty("address", ProxyNode.formatEndpoint(address, port));
+        if (useH3) {
+            outbound.addProperty("transport", "quic");
+            JsonObject quicSettings = new JsonObject();
+            if (!sni.isEmpty()) quicSettings.addProperty("sni_hostname", sni);
+            quicSettings.add("alpn_protocols", alpn);
+            if (insecure) quicSettings.addProperty("verify", false);
+            outbound.add("quic_settings", quicSettings);
+            outbound.add("protocol", inner);
+            return new ProxyNode("TrustTunnel", name, address, port, "quic", outbound, text);
+        }
+
+        JsonObject tls = new JsonObject();
+        tls.addProperty("type", "tls");
+        if (!sni.isEmpty()) tls.addProperty("sni_hostname", sni);
+        tls.add("alpn_protocols", alpn);
+        if (insecure) tls.addProperty("verify", false);
+        tls.add("protocol", inner);
+        outbound.add("protocol", tls);
+        return new ProxyNode("TrustTunnel", name, address, port, "http2", outbound, text);
+    }
+
+    static String normalizeSudokuAead(String raw) {
+        String v = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (v.isEmpty()) return SUDOKU_AEAD_METHODS[0];
+        for (String method : SUDOKU_AEAD_METHODS) {
+            if (method.equals(v)) return method;
+        }
+        throw invalid(tr("Unsupported Sudoku AEAD method: " + raw, "暂不支持此 Sudoku 加密方式：" + raw));
+    }
+
+    static String normalizeSudokuTableType(String raw) {
+        String v = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (v.isEmpty() || v.equals("entropy")) return "prefer_entropy";
+        if (v.equals("ascii")) return "prefer_ascii";
+        for (String tableType : SUDOKU_TABLE_TYPES) {
+            if (tableType.equals(v)) return tableType;
+        }
+        throw invalid(tr("Unsupported Sudoku table type: " + raw, "暂不支持此 Sudoku 编码表类型：" + raw));
+    }
+
+    private static ProxyNode parseSudokuUri(
+            String text,
+            String name,
+            String address,
+            int port,
+            String rawAuth,
+            Map<String, String> q) {
+        String key = decode(rawAuth).trim();
+        if (key.isEmpty()) {
+            key = q.getOrDefault("key", q.getOrDefault("password", q.getOrDefault("psk", ""))).trim();
+        }
+        if (key.isEmpty()) throw invalid(tr("Enter Sudoku key", "请填写 Sudoku 密钥"));
+
+        String aead = normalizeSudokuAead(q.getOrDefault("aead", q.getOrDefault("method", SUDOKU_AEAD_METHODS[0])));
+        String tableType =
+                normalizeSudokuTableType(
+                        q.getOrDefault("table_type", q.getOrDefault("table", SUDOKU_TABLE_TYPES[0])));
+        boolean pureDownlink = parseOptionalBoolDefault(q, true, "pure_downlink", "pureDownlink");
+        boolean httpMask = parseOptionalBoolDefault(q, true, "http_mask", "httpMask");
+
+        int paddingMin = parseSudokuPadding(q.getOrDefault("padding_min", q.getOrDefault("paddingMin", "5")), 5);
+        int paddingMax = parseSudokuPadding(q.getOrDefault("padding_max", q.getOrDefault("paddingMax", "15")), 15);
+        String customTable = q.getOrDefault("custom_table", q.getOrDefault("customTable", "")).trim();
+        String httpMaskHost = q.getOrDefault("http_mask_host", q.getOrDefault("httpMaskHost", "")).trim();
+        String httpMaskPath =
+                q.getOrDefault("http_mask_path", q.getOrDefault("http_mask_path_root", q.getOrDefault("httpMaskPath", ""))).trim();
+
+        return buildSudokuNode(
+                text,
+                name,
+                address,
+                port,
+                key,
+                aead,
+                tableType,
+                pureDownlink,
+                paddingMin,
+                paddingMax,
+                customTable,
+                httpMask,
+                httpMaskHost,
+                httpMaskPath);
+    }
+
+    private static ProxyNode parseSudokuShortLink(String text) {
+        String rawBody = text.substring(text.indexOf("://") + 3);
+        int hash = rawBody.indexOf('#');
+        String encoded = (hash >= 0 ? rawBody.substring(0, hash) : rawBody).trim();
+        String fragName = hash >= 0 ? decode(rawBody.substring(hash + 1)) : "";
+        String jsonText = base64(encoded);
+        com.google.gson.JsonObject obj;
+        try {
+            obj = com.google.gson.JsonParser.parseString(jsonText).getAsJsonObject();
+        } catch (Exception e) {
+            throw invalid(tr("Invalid Sudoku short link", "Sudoku 短链格式无效"));
+        }
+
+        String address = obj.has("h") ? host(obj.get("h").getAsString()).replace("[", "").replace("]", "") : "";
+        if (address.isEmpty()) throw invalid(tr("Invalid Sudoku server address", "Sudoku 服务器地址无效"));
+        int port = obj.has("p") ? port(obj.get("p").getAsString()) : 443;
+        String key = obj.has("k") ? obj.get("k").getAsString().trim() : "";
+        if (key.isEmpty()) throw invalid(tr("Enter Sudoku key", "请填写 Sudoku 密钥"));
+
+        // saba-futai/sudoku BuildConfigFromShortLink defaults empty `e` to "none".
+        String aead =
+                (!obj.has("e") || obj.get("e").getAsString().trim().isEmpty())
+                        ? "none"
+                        : normalizeSudokuAead(obj.get("e").getAsString());
+        String tableType =
+                obj.has("a")
+                        ? normalizeSudokuTableType(obj.get("a").getAsString())
+                        : "prefer_entropy";
+        String customTable = obj.has("t") ? obj.get("t").getAsString().trim() : "";
+        boolean pureDownlink = !obj.has("x") || obj.get("x").getAsBoolean();
+        boolean httpMask = true;
+        if (obj.has("http_mask")) {
+            httpMask = obj.get("http_mask").getAsBoolean();
+        } else if (obj.has("hm")) {
+            httpMask = obj.get("hm").getAsBoolean();
+        } else if (obj.has("hd")) {
+            httpMask = !obj.get("hd").getAsBoolean();
+        } else if (obj.has("m") && obj.get("m").isJsonPrimitive() && obj.get("m").getAsJsonPrimitive().isBoolean()) {
+            httpMask = !obj.get("m").getAsBoolean();
+        }
+        int paddingMin = obj.has("pm") ? parseSudokuPadding(obj.get("pm").getAsString(), 5) : 5;
+        int paddingMax = obj.has("px") ? parseSudokuPadding(obj.get("px").getAsString(), 15) : 15;
+        String maskHost = obj.has("mh") ? obj.get("mh").getAsString().trim() : "";
+        String maskPath = obj.has("mpr") ? obj.get("mpr").getAsString().trim() : "";
+
+        String name = fragName.isEmpty() ? address : fragName;
+        if (name.chars().anyMatch(Character::isISOControl)) {
+            throw invalid(tr("Remarks contain invalid characters", "备注含无效字符"));
+        }
+        return buildSudokuNode(
+                text,
+                name,
+                address,
+                port,
+                key,
+                aead,
+                tableType,
+                pureDownlink,
+                paddingMin,
+                paddingMax,
+                customTable,
+                httpMask,
+                maskHost,
+                maskPath);
+    }
+
+    private static int parseSudokuPadding(String raw, int fallback) {
+        String v = raw == null ? "" : raw.trim();
+        if (v.isEmpty()) return fallback;
+        try {
+            int n = Integer.parseInt(v);
+            if (n < 0 || n > 100) throw new NumberFormatException();
+            return n;
+        } catch (NumberFormatException e) {
+            throw invalid(tr("Sudoku padding must be between 0 and 100", "Sudoku 填充比例须在 0 到 100 之间"));
+        }
+    }
+
+    private static ProxyNode buildSudokuNode(
+            String text,
+            String name,
+            String address,
+            int port,
+            String key,
+            String aead,
+            String tableType,
+            boolean pureDownlink,
+            int paddingMin,
+            int paddingMax,
+            String customTable,
+            boolean httpMask,
+            String httpMaskHost,
+            String httpMaskPath) {
+        if (paddingMin > paddingMax) {
+            throw invalid(
+                    tr(
+                            "Sudoku min padding cannot exceed max padding",
+                            "Sudoku 最小填充不能大于最大填充"));
+        }
+        JsonObject proto = new JsonObject();
+        proto.addProperty("type", "sudoku");
+        proto.addProperty("key", key);
+        proto.addProperty("aead_method", aead);
+        proto.addProperty("table_type", tableType);
+        proto.addProperty("padding_min", paddingMin);
+        proto.addProperty("padding_max", paddingMax);
+        proto.addProperty("enable_pure_downlink", pureDownlink);
+        if (!customTable.isEmpty()) proto.addProperty("custom_table", customTable);
+        proto.addProperty("http_mask", httpMask);
+        if (!httpMaskHost.isEmpty()) proto.addProperty("http_mask_host", httpMaskHost);
+        if (!httpMaskPath.isEmpty()) proto.addProperty("http_mask_path_root", httpMaskPath);
+
+        JsonObject outbound = new JsonObject();
+        outbound.addProperty("address", ProxyNode.formatEndpoint(address, port));
+        outbound.add("protocol", proto);
+        return new ProxyNode("Sudoku", name, address, port, pureDownlink ? "pure" : "packed", outbound, text);
     }
 }

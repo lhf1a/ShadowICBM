@@ -29,6 +29,67 @@ final class SubscriptionFeed {
         }
     }
 
+    static final class ScannedSubscription {
+        final String url;
+        final String name;
+
+        ScannedSubscription(String url, String name) {
+            this.url = url;
+            this.name = name;
+        }
+    }
+
+    static boolean isSubscriptionScan(String text) {
+        URI uri;
+        try {
+            uri = address(text);
+        } catch (IllegalArgumentException notSubscription) {
+            return false;
+        }
+        if (uri.getPort() == -1 && uri.getRawQuery() == null) return true;
+        try {
+            ProxyNode.parse(text);
+            return false;
+        } catch (IllegalArgumentException notNode) {
+            return true;
+        }
+    }
+
+    static ScannedSubscription parseScanLink(String text) {
+        if (text == null) return null;
+        String unwrapped = NodeLinks.unwrapScanLink(text).trim();
+        if (unwrapped.isEmpty()) return null;
+        if (unwrapped.regionMatches(true, 0, "sub://", 0, 6)) {
+            String rest = unwrapped.substring(6);
+            int hash = rest.indexOf('#');
+            String fragment = hash >= 0 ? NodeLinks.decode(rest.substring(hash + 1)).trim() : "";
+            String beforeHash = hash >= 0 ? rest.substring(0, hash) : rest;
+            int qm = beforeHash.indexOf('?');
+            String encoded = (qm >= 0 ? beforeHash.substring(0, qm) : beforeHash).trim();
+            String query = qm >= 0 ? beforeHash.substring(qm + 1) : "";
+            String remarks = fragment;
+            for (String pair : query.split("&")) {
+                if (pair.isEmpty()) continue;
+                String[] kv = pair.split("=", 2);
+                if (kv.length == 2 && "remarks".equalsIgnoreCase(NodeLinks.decode(kv[0]))) {
+                    String val = NodeLinks.decode(kv[1]).trim();
+                    if (!val.isEmpty()) remarks = val;
+                }
+            }
+            try {
+                String decodedUrl = NodeLinks.base64(encoded).trim();
+                address(decodedUrl);
+                return new ScannedSubscription(decodedUrl, remarks);
+            } catch (IllegalArgumentException invalid) {
+                return null;
+            }
+        }
+        if (isSubscriptionScan(unwrapped)) {
+            return new ScannedSubscription(unwrapped, "");
+        }
+        return null;
+    }
+
     static URI address(String text) {
         try {
             URI uri = URI.create(text.trim());
@@ -294,6 +355,17 @@ final class SubscriptionFeed {
                 }
                 tls = true;
                 break;
+            case "ssh":
+                type = "SSH";
+                break;
+            case "trusttunnel":
+            case "tt":
+                type = "TrustTunnel";
+                tls = true;
+                break;
+            case "sudoku":
+                type = "Sudoku";
+                break;
             default:
                 throw new IllegalArgumentException();
         }
@@ -422,6 +494,97 @@ final class SubscriptionFeed {
                 String padding = scalar(p, "padding", type.equals("HTTP3") ? "true" : "");
                 if (!padding.isEmpty()) f.put("padding", padding);
             }
+            return NodeLinks.fromFields(type, f);
+        }
+        if (kind.equals("ssh")) {
+            String privKey = scalar(p, "private-key", scalar(p, "private_key", ""));
+            if (!privKey.isEmpty()) f.put("sshPrivateKey", privKey);
+            String pass =
+                    scalar(
+                            p,
+                            "private-key-passphrase",
+                            scalar(p, "passphrase", scalar(p, "private_key_passphrase", "")));
+            if (!pass.isEmpty()) f.put("passphrase", pass);
+            Object hkObj = p.get("host-key") != null ? p.get("host-key") : p.get("host_key");
+            if (hkObj instanceof List) {
+                List<String> keys = new ArrayList<>();
+                for (Object item : (List<?>) hkObj) {
+                    if (item != null && !item.toString().trim().isEmpty()) {
+                        keys.add(item.toString().trim());
+                    }
+                }
+                if (!keys.isEmpty()) f.put("hostKey", String.join(",", keys));
+            } else {
+                String hostKey = scalar(p, "host-key", scalar(p, "host_key", ""));
+                if (!hostKey.isEmpty()) f.put("hostKey", hostKey);
+            }
+            String clientVer = scalar(p, "client-version", scalar(p, "client_version", ""));
+            if (!clientVer.isEmpty()) f.put("clientVersion", clientVer);
+            return NodeLinks.fromFields(type, f);
+        }
+        if (kind.equals("trusttunnel") || kind.equals("tt")) {
+            String proto =
+                    scalar(
+                            p,
+                            "proto",
+                            scalar(
+                                    p,
+                                    "transport",
+                                    scalar(
+                                            p,
+                                            "network",
+                                            Boolean.parseBoolean(scalar(p, "quic", "false"))
+                                                    ? "http3"
+                                                    : "http2")));
+            String lowerProto = proto.trim().toLowerCase(Locale.ROOT);
+            f.put(
+                    "network",
+                    (lowerProto.equals("h3")
+                                    || lowerProto.equals("quic")
+                                    || lowerProto.equals("http3"))
+                            ? "http3"
+                            : "http2");
+            return NodeLinks.fromFields(type, f);
+        }
+        if (kind.equals("sudoku")) {
+            f.put("password", scalar(p, "key", scalar(p, "password", "")));
+            f.put(
+                    "method",
+                    scalar(
+                            p,
+                            "aead-method",
+                            scalar(
+                                    p,
+                                    "aead",
+                                    scalar(p, "cipher", "chacha20-poly1305"))));
+            String tableType =
+                    scalar(
+                            p,
+                            "table-type",
+                            scalar(p, "table_type", scalar(p, "table", "prefer_entropy")));
+            if (!tableType.isEmpty()) f.put("tableType", tableType);
+            String pure =
+                    scalar(
+                            p,
+                            "enable-pure-downlink",
+                            scalar(p, "pure-downlink", scalar(p, "enable_pure_downlink", "true")));
+            if (!pure.isEmpty()) f.put("pureDownlink", pure);
+            String pMin = scalar(p, "padding-min", scalar(p, "padding_min", ""));
+            if (!pMin.isEmpty()) f.put("paddingMin", pMin);
+            String pMax = scalar(p, "padding-max", scalar(p, "padding_max", ""));
+            if (!pMax.isEmpty()) f.put("paddingMax", pMax);
+            String customTable = scalar(p, "custom-table", scalar(p, "custom_table", ""));
+            if (!customTable.isEmpty()) f.put("customTable", customTable);
+            String mask = scalar(p, "http-mask", scalar(p, "http_mask", "true"));
+            if (!mask.isEmpty()) f.put("httpMask", mask);
+            String maskHost = scalar(p, "http-mask-host", scalar(p, "http_mask_host", ""));
+            if (!maskHost.isEmpty()) f.put("httpMaskHost", maskHost);
+            String maskPath =
+                    scalar(
+                            p,
+                            "http-mask-path-root",
+                            scalar(p, "http-mask-path", scalar(p, "http_mask_path_root", "")));
+            if (!maskPath.isEmpty()) f.put("httpMaskPath", maskPath);
             return NodeLinks.fromFields(type, f);
         }
         if (kind.equals("hysteria2")) {
@@ -659,7 +822,11 @@ final class SubscriptionFeed {
                             "relay",
                             "gost-relay",
                             "naive",
-                            "naiveproxy")
+                            "naiveproxy",
+                            "ssh",
+                            "trusttunnel",
+                            "tt",
+                            "sudoku")
                     .contains(kind)) {
                 if (parts.size() >= 3) unsupportedProtocols.add(kind);
                 result.skipped++;
@@ -820,6 +987,9 @@ final class SubscriptionFeed {
         boolean ssr = kind.equals("ssr") || kind.equals("shadowsocksr");
         boolean relay = kind.equals("relay") || kind.equals("gost-relay");
         boolean snell = kind.equals("snell");
+        boolean ssh = kind.equals("ssh");
+        boolean trusttunnel = kind.equals("trusttunnel") || kind.equals("tt");
+        boolean sudoku = kind.equals("sudoku");
         boolean http3 =
                 kind.equals("http3")
                         || ((kind.equals("naive") || kind.equals("naiveproxy"))
@@ -856,6 +1026,7 @@ final class SubscriptionFeed {
                         || tuic
                         || juicity
                         || masque
+                        || trusttunnel
                         || (trojanKind && !"false".equalsIgnoreCase(opts.get("tls")));
         boolean insecure =
                 isTruthy(opts.get("skip-cert-verify"))
@@ -930,6 +1101,16 @@ final class SubscriptionFeed {
             case "naive":
             case "naiveproxy":
                 type = http3 ? "HTTP3" : "NaiveProxy";
+                break;
+            case "ssh":
+                type = "SSH";
+                break;
+            case "trusttunnel":
+            case "tt":
+                type = "TrustTunnel";
+                break;
+            case "sudoku":
+                type = "Sudoku";
                 break;
             default:
                 throw new IllegalArgumentException();
@@ -1171,6 +1352,83 @@ final class SubscriptionFeed {
                 String padding = opts.getOrDefault("padding", "");
                 if (!padding.isEmpty()) f.put("padding", padding);
             }
+            return NodeLinks.fromFields(type, f);
+        }
+
+        if (ssh) {
+            String privKey = opts.getOrDefault("private-key", opts.getOrDefault("privatekey", ""));
+            if (!privKey.isEmpty()) f.put("sshPrivateKey", privKey);
+            String pass =
+                    opts.getOrDefault(
+                            "private-key-passphrase",
+                            opts.getOrDefault("passphrase", ""));
+            if (!pass.isEmpty()) f.put("passphrase", pass);
+            String hostKey = opts.getOrDefault("host-key", opts.getOrDefault("hostkey", ""));
+            if (!hostKey.isEmpty()) f.put("hostKey", hostKey);
+            String clientVer =
+                    opts.getOrDefault("client-version", opts.getOrDefault("clientversion", ""));
+            if (!clientVer.isEmpty()) f.put("clientVersion", clientVer);
+            return NodeLinks.fromFields(type, f);
+        }
+
+        if (trusttunnel) {
+            String ttNet =
+                    opts.getOrDefault(
+                            "proto",
+                            opts.getOrDefault(
+                                    "transport",
+                                    opts.getOrDefault(
+                                            "network",
+                                            isTruthy(opts.get("quic")) ? "http3" : "http2")));
+            String lower = ttNet.trim().toLowerCase(Locale.ROOT);
+            f.put(
+                    "network",
+                    (lower.equals("h3") || lower.equals("quic") || lower.equals("http3"))
+                            ? "http3"
+                            : "http2");
+            return NodeLinks.fromFields(type, f);
+        }
+
+        if (sudoku) {
+            f.put(
+                    "password",
+                    opts.getOrDefault(
+                            "key",
+                            opts.getOrDefault("password", opts.getOrDefault("psk", ""))));
+            f.put(
+                    "method",
+                    opts.getOrDefault(
+                            "aead-method",
+                            opts.getOrDefault(
+                                    "aead",
+                                    opts.getOrDefault(
+                                            "cipher",
+                                            opts.getOrDefault("method", "chacha20-poly1305")))));
+            String tableType =
+                    opts.getOrDefault(
+                            "table-type",
+                            opts.getOrDefault("table", "prefer_entropy"));
+            if (!tableType.isEmpty()) f.put("tableType", tableType);
+            String pure =
+                    opts.getOrDefault(
+                            "enable-pure-downlink",
+                            opts.getOrDefault("pure-downlink", "true"));
+            if (!pure.isEmpty()) f.put("pureDownlink", pure);
+            String pMin = opts.getOrDefault("padding-min", "");
+            if (!pMin.isEmpty()) f.put("paddingMin", pMin);
+            String pMax = opts.getOrDefault("padding-max", "");
+            if (!pMax.isEmpty()) f.put("paddingMax", pMax);
+            String customTable = opts.getOrDefault("custom-table", "");
+            if (!customTable.isEmpty()) f.put("customTable", customTable);
+            String mask = opts.getOrDefault("http-mask", "true");
+            if (!mask.isEmpty()) f.put("httpMask", mask);
+            String maskHost = opts.getOrDefault("http-mask-host", "");
+            if (!maskHost.isEmpty()) f.put("httpMaskHost", maskHost);
+            String maskPath =
+                    opts.getOrDefault(
+                            "http-mask-path-root",
+                            opts.getOrDefault("http-mask-path", ""));
+            if (!maskPath.isEmpty()) f.put("httpMaskPath", maskPath);
             return NodeLinks.fromFields(type, f);
         }
 

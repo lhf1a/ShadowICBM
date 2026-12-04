@@ -55,6 +55,8 @@ public final class MainActivity extends AppScreen {
     private NavigationBarView navigation;
     private LinearLayout content;
     private ScrollView scroll;
+    androidx.appcompat.widget.PopupMenu activeMenu;
+    androidx.appcompat.app.AlertDialog activeDialog;
     private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() { navigation.setSelectedItemId(R.id.home_tab); }
     };
@@ -79,9 +81,14 @@ public final class MainActivity extends AppScreen {
     private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(new ScanContract(), result -> {
         if (result.getContents() != null) {
             String text = result.getContents();
-            if (AddNodeActivity.isSubscriptionScan(text)) {
-                startActivity(new Intent(this,AddNodeActivity.class).putExtra("url",text.trim()));
-            } else openImport(text);
+            SubscriptionFeed.ScannedSubscription sub = SubscriptionFeed.parseScanLink(text);
+            if (sub != null) {
+                Intent add = new Intent(this, AddNodeActivity.class).putExtra("url", sub.url);
+                if (!sub.name.isEmpty()) add.putExtra("name", sub.name);
+                startActivity(add);
+            } else {
+                openImport(NodeLinks.unwrapScanLink(text));
+            }
         }
         else if (result.getOriginalIntent() != null && result.getOriginalIntent().getBooleanExtra("MISSING_CAMERA_PERMISSION", false))
             message(getString(R.string.scan_title), getString(R.string.scan_camera_permission_node));
@@ -97,6 +104,7 @@ public final class MainActivity extends AppScreen {
 
     static ScanOptions scanOptions(String prompt) {
         return new ScanOptions()
+                .setCaptureActivity(ScanActivity.class)
                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                 .setPrompt(prompt)
                 .setOrientationLocked(true)
@@ -190,6 +198,7 @@ public final class MainActivity extends AppScreen {
     void render() {
         if (isFinishing() || isDestroyed()) return;
         back.setEnabled(tab != R.id.home_tab);
+        dismissActiveMenu();
         list.reset();
         latencyChips.clear();
         latencyTile = null;
@@ -288,13 +297,15 @@ public final class MainActivity extends AppScreen {
         boolean localExpanded = !collapsed.contains("local");
         String localTitle = getString(R.string.local_nodes);
         View localSort = local.size() > 1 ? sortButton("local", localTitle) : null;
-        list.sectionHeading(
-                R.id.node_section,
-                localTitle,
-                local.size(),
-                localExpanded,
-                expanded -> onGroupToggled("local", expanded),
-                localSort);
+        PageList.SectionHandle localSection =
+                list.sectionHeading(
+                        R.id.node_section,
+                        localTitle,
+                        local.size(),
+                        localExpanded,
+                        expanded -> onGroupToggled("local", expanded),
+                        localSort);
+        attachDeleteLongPress(localSection.header(), () -> confirmDeleteLocalGroup(localTitle));
         if (local.isEmpty() && subscriptions.isEmpty()) {
             list.link(R.drawable.ic_add, getString(R.string.add_first_node), null, this::openAdd);
         } else if (!local.isEmpty()) {
@@ -316,14 +327,16 @@ public final class MainActivity extends AppScreen {
                                             getString(R.string.refresh_subscription_desc, sub.label()),
                                             () -> refreshSubscription(sub)))
                             : null;
-            list.sectionHeading(
-                    View.NO_ID,
-                    sub.label(),
-                    groupNodes.size(),
-                    subExpanded,
-                    expanded -> onGroupToggled(sub.url, expanded),
-                    sort,
-                    refresh);
+            PageList.SectionHandle subSection =
+                    list.sectionHeading(
+                            View.NO_ID,
+                            sub.label(),
+                            groupNodes.size(),
+                            subExpanded,
+                            expanded -> onGroupToggled(sub.url, expanded),
+                            sort,
+                            refresh);
+            attachDeleteLongPress(subSection.header(), () -> confirmDeleteSubscriptionGroup(sub));
             for (ProxyNode node : ordered(sub.url, groupNodes)) renderNodeRow(node, selected);
         }
     }
@@ -343,7 +356,7 @@ public final class MainActivity extends AppScreen {
                         SubscriptionFeed feed = SubscriptionFeed.fetch(sub.url);
                         runOnUiThread(
                                 () -> {
-                                    refreshingSubs.remove(sub.url);
+                                    if (!refreshingSubs.remove(sub.url)) return;
                                     if (isDestroyed() || isFinishing()) return;
                                     try {
                                         int count =
@@ -381,7 +394,7 @@ public final class MainActivity extends AppScreen {
                         String msg = e.getMessage();
                         runOnUiThread(
                                 () -> {
-                                    refreshingSubs.remove(sub.url);
+                                    if (!refreshingSubs.remove(sub.url)) return;
                                     if (isDestroyed() || isFinishing()) return;
                                     render();
                                     message(
@@ -481,6 +494,202 @@ public final class MainActivity extends AppScreen {
             latencyChips.computeIfAbsent(node.key, k -> new java.util.ArrayList<>()).add(chip);
         }
         row.setStateDescription(getString(active ? R.string.state_selected : R.string.state_unselected));
+        attachDeleteLongPress(row, () -> confirmDeleteNode(node));
+    }
+
+    private void attachDeleteLongPress(View target, Runnable onDelete) {
+        target.setHapticFeedbackEnabled(store.preferences.getBoolean("haptics", true));
+        target.setOnLongClickListener(v -> {
+            showDeleteMenu(v, onDelete);
+            return true;
+        });
+    }
+
+    private void showDeleteMenu(View anchor, Runnable onDelete) {
+        dismissActiveMenu();
+        androidx.appcompat.widget.PopupMenu popup =
+                new androidx.appcompat.widget.PopupMenu(this, anchor, android.view.Gravity.END);
+        int errorColor = list.color(androidx.appcompat.R.attr.colorError);
+        android.text.SpannableString label =
+                new android.text.SpannableString(getString(R.string.delete));
+        label.setSpan(
+                new android.text.style.ForegroundColorSpan(errorColor),
+                0,
+                label.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        MenuItem item =
+                popup.getMenu()
+                        .add(
+                                android.view.Menu.NONE,
+                                android.view.Menu.FIRST,
+                                android.view.Menu.NONE,
+                                label);
+        android.graphics.drawable.Drawable icon = getDrawable(R.drawable.ic_trash);
+        if (icon != null) {
+            icon = icon.mutate();
+            icon.setTint(errorColor);
+            item.setIcon(icon);
+        }
+        popup.setForceShowIcon(true);
+        popup.setOnMenuItemClickListener(
+                ignored -> {
+                    onDelete.run();
+                    return true;
+                });
+        popup.setOnDismissListener(
+                d -> {
+                    if (activeMenu == d) activeMenu = null;
+                });
+        activeMenu = popup;
+        popup.show();
+    }
+
+    private void dismissActiveMenu() {
+        if (activeMenu != null) {
+            androidx.appcompat.widget.PopupMenu menu = activeMenu;
+            activeMenu = null;
+            menu.dismiss();
+        }
+    }
+
+    private void dismissActiveDialog() {
+        if (activeDialog != null) {
+            androidx.appcompat.app.AlertDialog dialog = activeDialog;
+            activeDialog = null;
+            if (dialog.isShowing()) dialog.dismiss();
+        }
+    }
+
+    private boolean isTunnelActive() {
+        return TunnelService.busy() || startRequested || pendingNode != null;
+    }
+
+    private boolean isNodeInUse(String key) {
+        if (key == null || !isTunnelActive()) return false;
+        if (key.equals(pendingNode)) return true;
+        if (key.equals(TunnelService.activeNodeKey)) return true;
+        if (startRequested || TunnelService.activeNodeKey == null) {
+            ProxyNode selected = store.selected();
+            if (selected != null && key.equals(selected.key)) return true;
+            if (key.equals(selectedNodeKey)) return true;
+        }
+        return false;
+    }
+
+    private boolean isGroupInUse(List<ProxyNode> groupNodes) {
+        if (!isTunnelActive()) return false;
+        for (ProxyNode node : groupNodes) {
+            if (isNodeInUse(node.key)) return true;
+        }
+        return false;
+    }
+
+    boolean canDeleteNode(String key) {
+        if (!isNodeInUse(key)) return true;
+        toast(getString(R.string.disconnect_vpn_first));
+        return false;
+    }
+
+    boolean canDeleteLocalGroup() {
+        if (!isGroupInUse(store.localNodes())) return true;
+        toast(getString(R.string.disconnect_vpn_first));
+        return false;
+    }
+
+    boolean canDeleteSubscription(String url) {
+        if (!isGroupInUse(store.subscriptionNodes(url))) return true;
+        toast(getString(R.string.disconnect_vpn_first));
+        return false;
+    }
+
+    private void confirmDeleteNode(ProxyNode node) {
+        if (!canDeleteNode(node.key)) return;
+        confirm(
+                getString(R.string.delete_node_title),
+                displayName(node),
+                getString(R.string.delete),
+                () -> deleteNode(node));
+    }
+
+    private void deleteNode(ProxyNode node) {
+        if (!canDeleteNode(node.key)) return;
+        store.removeNodes(node.key);
+        if (store.nodes().isEmpty()) {
+            latency.clear();
+        } else {
+            latency.forget(node.key);
+        }
+        syncTunnelAfterNodeRemoval();
+        feedback();
+        toast(getString(R.string.node_deleted));
+        render();
+    }
+
+    private void confirmDeleteLocalGroup(String title) {
+        if (!canDeleteLocalGroup()) return;
+        confirm(
+                getString(R.string.delete_node_group_title),
+                getString(R.string.delete_node_group_message, title),
+                getString(R.string.delete),
+                this::deleteLocalGroup);
+    }
+
+    private void deleteLocalGroup() {
+        if (!canDeleteLocalGroup()) return;
+        List<ProxyNode> removed = store.localNodes();
+        store.removeLocalNodes();
+        collapsed.remove("local");
+        sortedByLatency.remove("local");
+        sortingPending.remove("local");
+        pruneLatencyAfterRemoval(removed);
+        syncTunnelAfterNodeRemoval();
+        feedback();
+        render();
+    }
+
+    private void confirmDeleteSubscriptionGroup(NodeStore.Subscription sub) {
+        if (!canDeleteSubscription(sub.url)) return;
+        confirm(
+                getString(R.string.delete_node_group_title),
+                getString(R.string.delete_node_group_message, sub.label()),
+                getString(R.string.delete),
+                () -> deleteSubscription(sub.url));
+    }
+
+    void deleteSubscription(String url) {
+        if (!canDeleteSubscription(url)) return;
+        List<ProxyNode> removed = store.subscriptionNodes(url);
+        store.removeSubscription(url);
+        refreshingSubs.remove(url);
+        collapsed.remove(url);
+        sortedByLatency.remove(url);
+        sortingPending.remove(url);
+        pruneLatencyAfterRemoval(removed);
+        syncTunnelAfterNodeRemoval();
+        feedback();
+        render();
+    }
+
+    private void pruneLatencyAfterRemoval(List<ProxyNode> removed) {
+        if (store.nodes().isEmpty()) {
+            latency.clear();
+            return;
+        }
+        for (ProxyNode node : removed) {
+            if (store.findNode(node.key) == null) {
+                latency.forget(node.key);
+            }
+        }
+    }
+
+    private void syncTunnelAfterNodeRemoval() {
+        if (isTunnelActive()) return;
+        ProxyNode nextSelected = store.selected();
+        if ((selectedNodeKey != null
+                        && (nextSelected == null || !selectedNodeKey.equals(nextSelected.key)))
+                || nextSelected == null) {
+            TunnelService.publish(TunnelService.Phase.IDLE, "");
+        }
     }
 
     private void applyLatencyUpdate(LatencyViewModel.Event event) {
@@ -668,7 +877,23 @@ public final class MainActivity extends AppScreen {
 
     private void handleConfigScan(String raw) {
         if (!canChangeTunnel()) return;
-        String text = raw == null ? "" : raw.trim();
+        String candidate = raw == null ? "" : raw.trim();
+        if (candidate.regionMatches(true, 0, "shadowrocket://config/add/", 0, 26)) {
+            String inner = candidate.substring(26).trim();
+            candidate =
+                    (inner.regionMatches(true, 0, "http%3A", 0, 7)
+                                    || inner.regionMatches(true, 0, "https%3A", 0, 8))
+                            ? NodeLinks.decode(inner)
+                            : inner;
+        } else if (candidate.regionMatches(true, 0, "config://add/", 0, 13)) {
+            String inner = candidate.substring(13).trim();
+            candidate =
+                    (inner.regionMatches(true, 0, "http%3A", 0, 7)
+                                    || inner.regionMatches(true, 0, "https%3A", 0, 8))
+                            ? NodeLinks.decode(inner)
+                            : inner;
+        }
+        final String text = candidate;
         if (text.isEmpty()) return;
         try {
             RouteProfile.configAddress(text);
@@ -938,8 +1163,20 @@ public final class MainActivity extends AppScreen {
         new MaterialAlertDialogBuilder(this).setTitle(title).setMessage(text).setPositiveButton(R.string.done, null).show();
     }
     void confirm(String title, String text, String action, Runnable run) {
-        new MaterialAlertDialogBuilder(this).setTitle(title).setMessage(text)
-                .setNegativeButton(R.string.cancel, null).setPositiveButton(action, (dialog,w) -> run.run()).show();
+        dismissActiveDialog();
+        androidx.appcompat.app.AlertDialog dialog =
+                new MaterialAlertDialogBuilder(this)
+                        .setTitle(title)
+                        .setMessage(text)
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(action, (d, w) -> run.run())
+                        .create();
+        dialog.setOnDismissListener(
+                d -> {
+                    if (activeDialog == d) activeDialog = null;
+                });
+        activeDialog = dialog;
+        dialog.show();
     }
     void choose(String title, String[] labels, String current, IntConsumer callback) {
         new MaterialAlertDialogBuilder(this).setTitle(title)
@@ -962,6 +1199,8 @@ public final class MainActivity extends AppScreen {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        dismissActiveMenu();
+        dismissActiveDialog();
         io.shutdown();
         store.close();
         super.onDestroy();

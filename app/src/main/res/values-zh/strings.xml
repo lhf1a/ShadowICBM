@@ -64,6 +64,8 @@
     <string name="add_node">添加节点</string>
     <string name="edit_node">编辑节点</string>
     <string name="edit_node_desc">编辑 %1$s</string>
+    <string name="delete_node_group_title">删除分组？</string>
+    <string name="delete_node_group_message">将删除「%1$s」及其中的节点。</string>
     <string name="sort_latency_asc_desc">按延迟升序 %1$s</string>
     <string name="sort_latency_cancel_desc">取消按延迟升序 %1$s</string>
     <string name="sort_latency_testing_desc">正在测速并排序 %1$s</string>
@@ -89,6 +91,10 @@
     <string name="scan_camera_permission_add">请在系统应用权限中允许使用相机，或从分享链接导入</string>
     <string name="scan_camera_permission_config">请在系统应用权限中允许使用相机，或通过 URL / 本地文件导入配置。</string>
     <string name="scan_invalid_config_qr">二维码内容不是有效的配置 URL 或配置规则。</string>
+    <string name="scan_from_gallery">从相册选择</string>
+    <string name="scan_image_no_qr">未在所选图片中识别到二维码</string>
+    <string name="scan_torch_on">打开手电筒</string>
+    <string name="scan_torch_off">关闭手电筒</string>
 
     <!-- Config Page -->
     <string name="config_local_files">本地文件</string>
@@ -279,6 +285,19 @@
     <string name="field_reality_pbk">REALITY 公钥</string>
     <string name="field_short_id_optional">Short ID（可选）</string>
     <string name="field_flow">流控</string>
+    <string name="field_ssh_private_key_optional">SSH 私钥（PEM/OpenSSH，可选）</string>
+    <string name="field_ssh_passphrase_optional">私钥密码（可选）</string>
+    <string name="field_ssh_host_key_optional">主机公钥（可选）</string>
+    <string name="field_ssh_client_version_optional">SSH 客户端标识（可选）</string>
+    <string name="field_sudoku_key">Sudoku 密钥（PSK）</string>
+    <string name="field_sudoku_table_type">编码表类型</string>
+    <string name="field_sudoku_pure_downlink">纯下行数独编码</string>
+    <string name="field_sudoku_padding_min">最小填充比例（0-100）</string>
+    <string name="field_sudoku_padding_max">最大填充比例（0-100）</string>
+    <string name="field_sudoku_custom_table_optional">自定义编码表（可选）</string>
+    <string name="field_sudoku_http_mask">HTTP 伪装</string>
+    <string name="field_sudoku_http_mask_host_optional">HTTP 伪装 Host（可选）</string>
+    <string name="field_sudoku_http_mask_path_optional">HTTP 伪装路径前缀（可选）</string>
     <string name="error_reality_sni_required">请填写 REALITY 的服务器名称</string>
     <string name="type_summary_subscribe">批量同步分享链接、Base64 与 Clash 配置</string>
     <string name="type_summary_shadowsocks">AEAD &amp; 2022 · 支持 v2ray-plugin / ShadowTLS v3</string>
@@ -303,6 +322,9 @@
     <string name="type_summary_http2">基于 TLS 的 HTTP/2 CONNECT 代理</string>
     <string name="type_summary_http3">基于 QUIC 的 HTTP/3 CONNECT · 支持 NaiveProxy QUIC</string>
     <string name="type_summary_naiveproxy">HTTP/2 + TLS 流量填充抗审查代理</string>
+    <string name="type_summary_ssh">SSH 端口转发隧道 · 支持密码与私钥认证</string>
+    <string name="type_summary_trusttunnel">AdGuard TrustTunnel · 支持 HTTP/2 与 HTTP/3 QUIC</string>
+    <string name="type_summary_sudoku">Sudoku 混淆隧道 · KIP 握手与 AEAD 加密</string>
     <string name="subscription_saved">订阅已保存，含 %1$d 个节点</string>
     <string name="subscription_saved_skipped">订阅已保存，含 %1$d 个节点，已跳过 %2$d 项</string>
     <string name="node_saved">节点已保存</string>

@@ -221,6 +221,10 @@ final class PageList {
             return expanded;
         }
 
+        LinearLayout header() {
+            return header;
+        }
+
         void cancel() {
             if (animator != null) {
                 animator.cancel();

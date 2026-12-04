@@ -76,4 +76,15 @@ public final class ConnectionVisualTest {
         assertFalse(failed.canRecheck);
         assertEquals("系统 VPN 授权已取消", failed.errorReason);
     }
+
+    @Test
+    public void vibratesOnConnectExceptWhenRefreshingAlreadyConnectedTunnel() {
+        assertTrue(TunnelService.shouldVibrateOnConnect(null));
+        assertTrue(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.IDLE));
+        assertTrue(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.STARTING));
+        assertTrue(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.CHECKING));
+        assertTrue(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.UNVERIFIED));
+        assertTrue(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.FAILED));
+        assertFalse(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.CONNECTED));
+    }
 }

@@ -38,6 +38,27 @@ import java.util.concurrent.TimeUnit;
  */
 @RunWith(AndroidJUnit4.class)
 public class VmessDeviceTest {
+    private static final String TEST_SSH_USER_PRIV =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+                    + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+                    + "QyNTUxOQAAACDakz1WzIBRl3FFU9B9uIfG4Vq/kDxT0Six58WVkk4A0gAAAJAppuXRKabl\n"
+                    + "0QAAAAtzc2gtZWQyNTUxOQAAACDakz1WzIBRl3FFU9B9uIfG4Vq/kDxT0Six58WVkk4A0g\n"
+                    + "AAAEAwDd28y50D0qCJRkbefaz3BqvHE0b0PS86KAg82sKfwtqTPVbMgFGXcUVT0H24h8bh\n"
+                    + "Wr+QPFPRKLHnxZWSTgDSAAAACXRlc3QtdXNlcgECAwQ=\n"
+                    + "-----END OPENSSH PRIVATE KEY-----";
+    private static final String TEST_SSH_USER_PUB =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINqTPVbMgFGXcUVT0H24h8bhWr+QPFPRKLHnxZWSTgDS";
+    private static final String TEST_SSH_HOST_PRIV =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+                    + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+                    + "QyNTUxOQAAACDo9rL0iuen0Jl3l/T78X121DtiQGfpogxVZFs+eAZ05gAAAJDB9QftwfUH\n"
+                    + "7QAAAAtzc2gtZWQyNTUxOQAAACDo9rL0iuen0Jl3l/T78X121DtiQGfpogxVZFs+eAZ05g\n"
+                    + "AAAEAYKRLUWvuoTzMsjXKbaJdOu7CpD/ty1NQ4VRmS9w73Kuj2svSK56fQmXeX9PvxfXbU\n"
+                    + "O2JAZ+miDFVkWz54BnTmAAAACXRlc3QtaG9zdAECAwQ=\n"
+                    + "-----END OPENSSH PRIVATE KEY-----";
+    private static final String TEST_SSH_HOST_PUB =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOj2svSK56fQmXeX9PvxfXbUO2JAZ+miDFVkWz54BnTm";
+
     @Test
     public void requestReachesOriginThroughImportedNode() throws Exception {
         checkProtocol("VMess");
@@ -95,6 +116,16 @@ public class VmessDeviceTest {
         checkProtocol("Brook-WSS");
         checkProtocol("SSR-AuthTls");
         checkProtocol("SSR-ChaChaHttp");
+    }
+
+    @Test
+    public void sshTrustTunnelAndSudokuForwardToLocalOrigin() throws Exception {
+        checkProtocol("SSH");
+        checkProtocol("SSH-Key");
+        checkProtocol("TrustTunnel-H2");
+        checkProtocol("TrustTunnel-H3");
+        checkProtocol("Sudoku-Pure");
+        checkProtocol("Sudoku-Packed");
     }
 
     @Test
@@ -190,7 +221,11 @@ public class VmessDeviceTest {
                                     + "/?obfsparam="
                                     + NodeLinks.b64Url("example.org")
                                     + "&remarks="
-                                    + NodeLinks.b64Url("SSR"))
+                                    + NodeLinks.b64Url("SSR")),
+            "ssh://alice:secret@127.0.0.1:22#SSH",
+            "trusttunnel://u:p@127.0.0.1:443?sni=example.org&insecure=1#TrustTunnelH2",
+            "tt://u:p@127.0.0.1:443?proto=http3&sni=example.org&insecure=1#TrustTunnelH3",
+            "sudoku://testkey@127.0.0.1:443?aead=chacha20-poly1305&table_type=prefer_entropy#Sudoku"
         };
         for (String link : links) {
             ProxyNode node = ProxyNode.parse(link);
@@ -401,6 +436,35 @@ public class VmessDeviceTest {
                     innerProto.addProperty("obfs", "http_simple");
                     innerProto.addProperty("obfs_param", "localhost");
                 }
+            } else if (type.equals("SSH") || type.equals("SSH-Key")) {
+                nodeType = "SSH";
+                innerProto.addProperty("type", "ssh");
+                innerProto.addProperty("username", "test");
+                if (type.equals("SSH")) {
+                    innerProto.addProperty("password", id);
+                } else {
+                    innerProto.addProperty("authorized_key", TEST_SSH_USER_PUB);
+                }
+                innerProto.addProperty("host_key", TEST_SSH_HOST_PRIV);
+            } else if (type.equals("TrustTunnel-H2") || type.equals("TrustTunnel-H3")) {
+                nodeType = "TrustTunnel";
+                innerProto.addProperty(
+                        "type", type.equals("TrustTunnel-H3") ? "trusttunnel_h3" : "trusttunnel");
+                innerProto.addProperty("username", "test");
+                innerProto.addProperty("password", id);
+            } else if (type.equals("Sudoku-Pure") || type.equals("Sudoku-Packed")) {
+                nodeType = "Sudoku";
+                boolean pure = type.equals("Sudoku-Pure");
+                innerProto.addProperty("type", "sudoku");
+                innerProto.addProperty("key", id);
+                innerProto.addProperty(
+                        "aead_method", pure ? "chacha20-poly1305" : "aes-128-gcm");
+                innerProto.addProperty(
+                        "table_type", pure ? "prefer_entropy" : "prefer_ascii");
+                innerProto.addProperty("padding_min", 2);
+                innerProto.addProperty("padding_max", 8);
+                innerProto.addProperty("enable_pure_downlink", pure);
+                innerProto.addProperty("http_mask", pure);
             } else {
                 innerProto.addProperty("type", "http");
                 innerProto.addProperty("username", "test");
@@ -411,11 +475,13 @@ public class VmessDeviceTest {
                     type.equals("Juicity")
                             || type.equals("HTTP3")
                             || type.equals("MASQUE")
-                            || type.equals("Hysteria");
+                            || type.equals("Hysteria")
+                            || type.equals("TrustTunnel-H3");
             boolean h2 =
                     type.equals("HTTP2")
                             || type.equals("NaiveProxy")
-                            || type.equals("VLESS-gRPC");
+                            || type.equals("VLESS-gRPC")
+                            || type.equals("TrustTunnel-H2");
             boolean tls =
                     type.equals("HTTPS")
                             || h2
@@ -512,6 +578,26 @@ public class VmessDeviceTest {
                 fields.put("protocol", "origin");
                 fields.put("obfs", "http_simple");
                 fields.put("obfsParam", "localhost");
+            }
+            if (type.equals("SSH") || type.equals("SSH-Key")) {
+                fields.put("hostKey", TEST_SSH_HOST_PUB);
+                if (type.equals("SSH-Key")) {
+                    fields.remove("password");
+                    fields.put("sshPrivateKey", TEST_SSH_USER_PRIV);
+                }
+            }
+            if (type.equals("TrustTunnel-H2") || type.equals("TrustTunnel-H3")) {
+                fields.put("network", type.equals("TrustTunnel-H3") ? "http3" : "http2");
+                fields.put("alpn", type.equals("TrustTunnel-H3") ? "h3" : "h2");
+            }
+            if (type.equals("Sudoku-Pure") || type.equals("Sudoku-Packed")) {
+                boolean pure = type.equals("Sudoku-Pure");
+                fields.put("method", pure ? "chacha20-poly1305" : "aes-128-gcm");
+                fields.put("tableType", pure ? "prefer_entropy" : "prefer_ascii");
+                fields.put("paddingMin", "2");
+                fields.put("paddingMax", "8");
+                fields.put("pureDownlink", pure ? "true" : "false");
+                fields.put("httpMask", pure ? "true" : "false");
             }
             if (type.equals("HTTP3")) {
                 fields.put("padding", "true");

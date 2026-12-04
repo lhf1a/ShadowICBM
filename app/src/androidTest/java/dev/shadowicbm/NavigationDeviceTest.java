@@ -207,6 +207,332 @@ public final class NavigationDeviceTest {
         }
     }
 
+    @Test public void longPressDeletesNodeLocalGroupNodesAndSubscriptionGroup() {
+        String token = java.util.UUID.randomUUID().toString();
+        String nameA = "LocalA-" + token;
+        String nameB = "LocalB-" + token;
+        String subName = "SubGroup-" + token;
+        String subNodeName = "SubNode-" + token;
+        String linkA = "socks5://127.0.0.1:19101#" + nameA;
+        String linkB = "socks5://127.0.0.1:19102#" + nameB;
+        String subNodeLink = "socks5://127.0.0.1:19103#" + subNodeName;
+        String keyA = ProxyNode.parse(linkA).key;
+        String keyB = ProxyNode.parse(linkB).key;
+        String subNodeKey = ProxyNode.parse(subNodeLink).key;
+        String subUrl = "https://127.0.0.1:19104/" + token;
+        try (NodeStore store = new NodeStore(context)) {
+            java.util.List<String[]> savedLocal = new java.util.ArrayList<>();
+            try (android.database.Cursor c =
+                    store.getReadableDatabase()
+                            .rawQuery(
+                                    "SELECT n.key, n.link FROM nodes n JOIN local_nodes l ON"
+                                            + " n.key=l.node ORDER BY n.rowid",
+                                    null)) {
+                while (c.moveToNext()) savedLocal.add(new String[] {c.getString(0), c.getString(1)});
+            }
+            ProxyNode original = store.selected();
+            MainActivity activity = null;
+            try {
+                store.importLinks(linkA + "\n" + linkB);
+                store.saveSubscription(subUrl, subName, SubscriptionFeed.parse(subNodeLink), false);
+                activity = launch();
+                MainActivity home = activity;
+                destination(home, R.id.home_tab, nameA, "home-long-press");
+
+                // 1. Long-press individual node row -> Delete -> Confirm
+                inst.runOnMainSync(() -> {
+                    TextView nameView = label(home.findViewById(R.id.supporting_pane), nameA);
+                    assertNotNull(nameView);
+                    View row = clickableParent(nameView);
+                    assertTrue(row.performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    assertNotNull(home.activeDialog);
+                    assertTrue(home.activeDialog.isShowing());
+                    assertTrue(home.activeDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+                });
+                inst.waitForIdleSync();
+                assertNull(store.findNode(keyA));
+                assertNotNull(store.findNode(keyB));
+                assertNotNull(store.findNode(subNodeKey));
+
+                // 2. Long-press local group header -> Delete -> Confirm
+                inst.runOnMainSync(() -> {
+                    View localHeader = home.findViewById(R.id.node_section);
+                    assertNotNull(localHeader);
+                    assertTrue(localHeader.performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    assertNotNull(home.activeDialog);
+                    assertTrue(home.activeDialog.isShowing());
+                    assertTrue(home.activeDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+                });
+                inst.waitForIdleSync();
+                assertTrue(store.localNodes().isEmpty());
+                assertNotNull(store.findNode(subNodeKey));
+                assertTrue(store.subscriptions().stream().anyMatch(s -> s.url.equals(subUrl)));
+                inst.runOnMainSync(() -> {
+                    View localHeader = home.findViewById(R.id.node_section);
+                    assertNotNull(localHeader);
+                    assertTrue(localHeader.isShown());
+                });
+
+                // 3. Long-press subscription group header -> Delete -> Confirm
+                inst.runOnMainSync(() -> {
+                    TextView subTitle = label(home.findViewById(R.id.supporting_pane), subName);
+                    assertNotNull(subTitle);
+                    View subHeader = clickableParent(subTitle);
+                    assertTrue(subHeader.performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    assertNotNull(home.activeDialog);
+                    assertTrue(home.activeDialog.isShowing());
+                    assertTrue(home.activeDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+                });
+                inst.waitForIdleSync();
+                assertTrue(store.subscriptions().stream().noneMatch(s -> s.url.equals(subUrl)));
+                assertNull(store.findNode(subNodeKey));
+                inst.runOnMainSync(() -> assertNull(label(home.findViewById(R.id.supporting_pane), subName)));
+            } finally {
+                if (activity != null) {
+                    MainActivity toFinish = activity;
+                    inst.runOnMainSync(toFinish::finish);
+                }
+                store.removeNodes(keyA);
+                store.removeNodes(keyB);
+                store.removeSubscription(subUrl);
+                if (!savedLocal.isEmpty()) {
+                    android.database.sqlite.SQLiteDatabase db = store.getWritableDatabase();
+                    db.beginTransaction();
+                    try {
+                        for (String[] row : savedLocal) {
+                            android.content.ContentValues values = new android.content.ContentValues();
+                            values.put("key", row[0]);
+                            values.put("link", row[1]);
+                            db.insertWithOnConflict(
+                                    "nodes",
+                                    null,
+                                    values,
+                                    android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
+                            db.execSQL(
+                                    "INSERT OR IGNORE INTO local_nodes VALUES (?)",
+                                    new Object[] {row[0]});
+                        }
+                        db.setTransactionSuccessful();
+                    } finally {
+                        db.endTransaction();
+                    }
+                }
+                if (original != null && store.findNode(original.key) != null) {
+                    store.getWritableDatabase()
+                            .execSQL(
+                                    "INSERT OR REPLACE INTO selection VALUES (1, ?)",
+                                    new Object[] {original.key});
+                }
+            }
+        }
+    }
+
+    @Test public void allowsDeletingInactiveNodeAndGroupWhileVpnBusyButBlocksActiveOnes() {
+        assumeTrue("Disconnect the existing session first", !TunnelService.busy());
+        String token = java.util.UUID.randomUUID().toString();
+        String nameActive = "LocalActive-" + token;
+        String nameIdle = "LocalIdle-" + token;
+        String subIdleName = "SubIdle-" + token;
+        String subActiveName = "SubActive-" + token;
+        String subIdleNodeName = "SubIdleNode-" + token;
+        String subActiveNodeName = "SubActiveNode-" + token;
+        String linkActive = "socks5://127.0.0.1:19201#" + nameActive;
+        String linkIdle = "socks5://127.0.0.1:19202#" + nameIdle;
+        String subIdleLink = "socks5://127.0.0.1:19203#" + subIdleNodeName;
+        String subActiveLink = "socks5://127.0.0.1:19204#" + subActiveNodeName;
+        String keyLocalActive = ProxyNode.parse(linkActive).key;
+        String keyLocalIdle = ProxyNode.parse(linkIdle).key;
+        String keySubIdle = ProxyNode.parse(subIdleLink).key;
+        String keySubActive = ProxyNode.parse(subActiveLink).key;
+        String subIdleUrl = "https://127.0.0.1:19205/" + token;
+        String subActiveUrl = "https://127.0.0.1:19206/" + token;
+        try (NodeStore store = new NodeStore(context)) {
+            java.util.List<String[]> savedLocal = new java.util.ArrayList<>();
+            try (android.database.Cursor c =
+                    store.getReadableDatabase()
+                            .rawQuery(
+                                    "SELECT n.key, n.link FROM nodes n JOIN local_nodes l ON"
+                                            + " n.key=l.node ORDER BY n.rowid",
+                                    null)) {
+                while (c.moveToNext()) savedLocal.add(new String[] {c.getString(0), c.getString(1)});
+            }
+            ProxyNode original = store.selected();
+            MainActivity activity = null;
+            try {
+                store.importLinks(linkActive + "\n" + linkIdle);
+                store.saveSubscription(subIdleUrl, subIdleName, SubscriptionFeed.parse(subIdleLink), false);
+                store.saveSubscription(subActiveUrl, subActiveName, SubscriptionFeed.parse(subActiveLink), false);
+                store.select(keyLocalActive);
+                inst.runOnMainSync(() -> {
+                    TunnelService.activeNodeKey = keyLocalActive;
+                    TunnelService.publish(TunnelService.Phase.CONNECTED, "42 ms");
+                });
+                activity = launch();
+                MainActivity home = activity;
+                destination(home, R.id.home_tab, nameActive, "home-busy-delete");
+
+                // 1. Long-press active node -> blocked
+                inst.runOnMainSync(() -> {
+                    TextView nameView = label(home.findViewById(R.id.supporting_pane), nameActive);
+                    assertNotNull(nameView);
+                    assertTrue(clickableParent(nameView).performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> assertNull(home.activeDialog));
+                assertNotNull(store.findNode(keyLocalActive));
+
+                // 2. Long-press local group containing active node -> blocked
+                inst.runOnMainSync(() -> {
+                    View localHeader = home.findViewById(R.id.node_section);
+                    assertNotNull(localHeader);
+                    assertTrue(localHeader.performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> assertNull(home.activeDialog));
+                assertNotNull(store.findNode(keyLocalIdle));
+
+                // 3. Long-press inactive local node -> allowed and deleted without dropping VPN
+                inst.runOnMainSync(() -> {
+                    TextView nameView = label(home.findViewById(R.id.supporting_pane), nameIdle);
+                    assertNotNull(nameView);
+                    assertTrue(clickableParent(nameView).performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    assertNotNull(home.activeDialog);
+                    assertTrue(home.activeDialog.isShowing());
+                    assertTrue(home.activeDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+                });
+                inst.waitForIdleSync();
+                assertNull(store.findNode(keyLocalIdle));
+                assertNotNull(store.findNode(keyLocalActive));
+                assertEquals(TunnelService.Phase.CONNECTED, TunnelService.phase);
+
+                // 4. Long-press inactive subscription group -> allowed and deleted without dropping VPN
+                inst.runOnMainSync(() -> {
+                    TextView subTitle = label(home.findViewById(R.id.supporting_pane), subIdleName);
+                    assertNotNull(subTitle);
+                    assertTrue(clickableParent(subTitle).performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    assertNotNull(home.activeDialog);
+                    assertTrue(home.activeDialog.isShowing());
+                    assertTrue(home.activeDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+                });
+                inst.waitForIdleSync();
+                assertTrue(store.subscriptions().stream().noneMatch(s -> s.url.equals(subIdleUrl)));
+                assertNull(store.findNode(keySubIdle));
+                assertEquals(TunnelService.Phase.CONNECTED, TunnelService.phase);
+
+                // 5. Switch active node to subActiveNode -> subActive group blocked, local group now allowed
+                store.select(keySubActive);
+                inst.runOnMainSync(() -> {
+                    TunnelService.activeNodeKey = keySubActive;
+                    home.render();
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    TextView subTitle = label(home.findViewById(R.id.supporting_pane), subActiveName);
+                    assertNotNull(subTitle);
+                    assertTrue(clickableParent(subTitle).performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> assertNull(home.activeDialog));
+                assertNotNull(store.findNode(keySubActive));
+
+                inst.runOnMainSync(() -> {
+                    View localHeader = home.findViewById(R.id.node_section);
+                    assertNotNull(localHeader);
+                    assertTrue(localHeader.performLongClick());
+                    assertNotNull(home.activeMenu);
+                    assertTrue(home.activeMenu.getMenu().performIdentifierAction(android.view.Menu.FIRST, 0));
+                });
+                inst.waitForIdleSync();
+                inst.runOnMainSync(() -> {
+                    assertNotNull(home.activeDialog);
+                    assertTrue(home.activeDialog.isShowing());
+                    assertTrue(home.activeDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+                });
+                inst.waitForIdleSync();
+                assertTrue(store.localNodes().isEmpty());
+                assertNotNull(store.findNode(keySubActive));
+                assertEquals(TunnelService.Phase.CONNECTED, TunnelService.phase);
+                inst.runOnMainSync(() -> {
+                    View localHeader = home.findViewById(R.id.node_section);
+                    assertNotNull(localHeader);
+                    assertTrue(localHeader.isShown());
+                });
+            } finally {
+                inst.runOnMainSync(() -> {
+                    TunnelService.activeNodeKey = null;
+                    TunnelService.publish(TunnelService.Phase.IDLE, "");
+                });
+                if (activity != null) {
+                    MainActivity toFinish = activity;
+                    inst.runOnMainSync(toFinish::finish);
+                }
+                store.removeNodes(keyLocalActive);
+                store.removeNodes(keyLocalIdle);
+                store.removeSubscription(subIdleUrl);
+                store.removeSubscription(subActiveUrl);
+                if (!savedLocal.isEmpty()) {
+                    android.database.sqlite.SQLiteDatabase db = store.getWritableDatabase();
+                    db.beginTransaction();
+                    try {
+                        for (String[] row : savedLocal) {
+                            android.content.ContentValues values = new android.content.ContentValues();
+                            values.put("key", row[0]);
+                            values.put("link", row[1]);
+                            db.insertWithOnConflict(
+                                    "nodes",
+                                    null,
+                                    values,
+                                    android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
+                            db.execSQL(
+                                    "INSERT OR IGNORE INTO local_nodes VALUES (?)",
+                                    new Object[] {row[0]});
+                        }
+                        db.setTransactionSuccessful();
+                    } finally {
+                        db.endTransaction();
+                    }
+                }
+                if (original != null && store.findNode(original.key) != null) {
+                    store.getWritableDatabase()
+                            .execSQL(
+                                    "INSERT OR REPLACE INTO selection VALUES (1, ?)",
+                                    new Object[] {original.key});
+                }
+            }
+        }
+    }
+
     @Test public void animatesHeroCardHeightOnConnectAndDisconnect() {
         MainActivity activity = launch();
         try {
@@ -370,6 +696,14 @@ public final class NavigationDeviceTest {
             SystemClock.sleep(150);
         } while (SystemClock.elapsedRealtime() < end);
         fail("Expected " + phase + ", got " + observed.get() + " · " + TunnelService.detail);
+    }
+
+    private static View clickableParent(View view) {
+        View current = view;
+        while (!current.isClickable() && current.getParent() instanceof View) {
+            current = (View) current.getParent();
+        }
+        return current;
     }
 
     private static TextView label(View view, String text) {

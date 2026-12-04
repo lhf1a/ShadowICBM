@@ -191,17 +191,12 @@ final class LibraryPages {
                                 R.drawable.ic_trash,
                                 str(R.string.delete_subscription_desc, sub.label()),
                                 () -> {
-                                    if (activity.canChangeTunnel())
+                                    if (activity.canDeleteSubscription(sub.url))
                                         activity.confirm(
                                                 str(R.string.delete_subscription_title),
                                                 str(R.string.delete_subscription_message),
                                                 str(R.string.delete),
-                                                () -> {
-                                                    if (activity.canChangeTunnel()) {
-                                                        store.removeSubscription(sub.url);
-                                                        activity.render();
-                                                    }
-                                                });
+                                                () -> activity.deleteSubscription(sub.url));
                                 }),
                         sub.isRemote() ? () -> activity.refreshSubscription(sub) : null);
             }

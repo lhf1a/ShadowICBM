@@ -93,4 +93,46 @@ public final class NodeShareQrTest {
         assertTrue(longName.endsWith("_1700000000000.png"));
         assertTrue(longName.length() <= "ShadowICBM_".length() + 40 + "_1700000000000.png".length());
     }
+
+    @Test
+    public void qrDecoderHandlesNormalInvertedAndDownsampledDenseQrCodes() throws Exception {
+        String payload =
+                "vless://YXV0bzo1NTBlODQwMC1lMjliLTQxZDQtYTcxNi00NDY2NTU0NDAwMDBAZXhhbXBsZS5jb206NDQz"
+                        + "?obfs=websocket&tls=1&peer=sni.example.com&path=%2Fws%3Fed%3D2048"
+                        + "&obfsParam=%7B%22Host%22%3A%22cdn.example.com%22%7D"
+                        + "&remarks=Shadowrocket%20Dense%20Node%20With%20Extra%20Parameters%2001";
+        assertTrue(payload.length() > 240);
+
+        BitMatrix matrix = NodeShareQr.encodeMatrix(payload, 512);
+        int w = matrix.getWidth();
+        int h = matrix.getHeight();
+        int[] normal = new int[w * h];
+        int[] inverted = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            int offset = y * w;
+            for (int x = 0; x < w; x++) {
+                boolean dark = matrix.get(x, y);
+                normal[offset + x] = dark ? 0xFF000000 : 0xFFFFFFFF;
+                inverted[offset + x] = dark ? 0xFFFFFFFF : 0xFF000000;
+            }
+        }
+        assertEquals(payload, QrDecoder.decodeRgb(normal, w, h));
+        assertEquals(payload, QrDecoder.decodeRgb(inverted, w, h));
+
+        BitMatrix largeMatrix = NodeShareQr.encodeMatrix(payload, 640);
+        int lw = largeMatrix.getWidth();
+        int lh = largeMatrix.getHeight();
+        int[] largePixels = new int[lw * lh];
+        for (int y = 0; y < lh; y++) {
+            int offset = y * lw;
+            for (int x = 0; x < lw; x++) {
+                largePixels[offset + x] = largeMatrix.get(x, y) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        }
+        LuminanceSource downsampled =
+                QrDecoder.downsample2x(new RGBLuminanceSource(lw, lh, largePixels));
+        assertEquals(320, downsampled.getWidth());
+        assertEquals(320, downsampled.getHeight());
+        assertEquals(payload, QrDecoder.decodeAllPasses(downsampled));
+    }
 }

@@ -104,6 +104,13 @@ with open("Cargo.toml") as f:
 if 'test-servers = []' not in text:
     text = text.replace('default = []', 'default = []\ntest-servers = []', 1)
 
+if 'russh =' not in text:
+    text = text.replace(
+        '[dependencies]\n',
+        '[dependencies]\nrussh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa", "flate2"] }\n',
+        1,
+    )
+
 if os.path.isdir(f"{base}/rustls/rustls"):
     repls = {
         "rustls": f"{base}/rustls/rustls",

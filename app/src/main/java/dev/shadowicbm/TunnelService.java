@@ -9,9 +9,14 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.VpnService;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 
 import java.io.File;
 import java.io.IOException;
@@ -52,6 +57,7 @@ public final class TunnelService extends VpnService {
     static volatile Phase phase = Phase.IDLE;
     static String detail = "";
     static volatile String nodeName = "";
+    static volatile String activeNodeKey;
     static final Set<Runnable> listeners = new LinkedHashSet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile long generation;
@@ -85,9 +91,20 @@ public final class TunnelService extends VpnService {
         return phase != Phase.IDLE && phase != Phase.FAILED;
     }
 
+    static boolean shouldVibrateOnConnect(Phase previousPhase) {
+        return previousPhase != Phase.CONNECTED;
+    }
+
+    static boolean isNodeInUse(String key, String fallbackSelectedKey) {
+        if (key == null || !busy()) return false;
+        String active = activeNodeKey;
+        return active != null ? key.equals(active) : key.equals(fallbackSelectedKey);
+    }
+
     static void publish(Phase next, String message) {
         phase = next;
         detail = message;
+        if (next == Phase.IDLE || next == Phase.FAILED) activeNodeKey = null;
         for (Runnable listener : listeners) listener.run();
         TunnelTileService.sync(ClientApp.appContext);
     }
@@ -113,7 +130,8 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && CHECK.equals(intent.getAction())) {
-            if ((phase == Phase.UNVERIFIED || phase == Phase.CONNECTED) && activeNode != null) checkExit(generation, activeNode);
+            if ((phase == Phase.UNVERIFIED || phase == Phase.CONNECTED) && activeNode != null)
+                checkExit(generation, activeNode, shouldVibrateOnConnect(phase));
             else if (!busy()) stopSelf();
             return START_NOT_STICKY;
         }
@@ -148,6 +166,7 @@ public final class TunnelService extends VpnService {
             return START_NOT_STICKY;
         }
 
+        activeNodeKey = requestedKey;
         long attempt = ++generation;
         String label = nodeName.isEmpty() ? getString(R.string.tunnel_new_node) : nodeName;
         publish(
@@ -326,7 +345,7 @@ public final class TunnelService extends VpnService {
         });
     }
 
-    private void checkExit(long attempt, ProxyNode node) {
+    private void checkExit(long attempt, ProxyNode node, boolean vibrateOnConnect) {
         if (probePolicy.equals("REJECT")) {
             String reason = getString(R.string.tunnel_probe_rejected);
             event("代理", reason);
@@ -342,7 +361,7 @@ public final class TunnelService extends VpnService {
         boolean direct = probePolicy.equals("DIRECT");
         String policy = direct ? "DIRECT" : "PROXY";
         String dnsServer = resolverDns;
-        PROBES.execute(() -> probe(attempt, node, baseConfig, policy, dnsServer, direct));
+        PROBES.execute(() -> probe(attempt, node, baseConfig, policy, dnsServer, direct, vibrateOnConnect));
     }
 
     private void probe(
@@ -351,7 +370,8 @@ public final class TunnelService extends VpnService {
             String baseConfig,
             String policy,
             String dnsServer,
-            boolean direct) {
+            boolean direct,
+            boolean vibrateOnConnect) {
         if (attempt != generation) return;
         try {
             // The probe uses an isolated short-lived shoes instance so disconnect can
@@ -362,6 +382,7 @@ public final class TunnelService extends VpnService {
                 if (attempt != generation) return;
                 event("代理", getString(R.string.tunnel_log_exit_probe_ms, node.name, ms));
                 publish(Phase.CONNECTED, getString(R.string.tunnel_exit_probe_ms, ms));
+                if (vibrateOnConnect) vibrateConnected();
                 getSystemService(NotificationManager.class)
                         .notify(NOTIFICATION, notification(getString(R.string.state_connected)));
             });
@@ -407,10 +428,29 @@ public final class TunnelService extends VpnService {
             if (handle <= 0) throw new IOException("shoes failed to start TUN");
             shoesHandle = handle;
             event("DNS", getString(R.string.tunnel_log_dns, String.join(" / ", dns)));
-            main.post(() -> { if (attempt == generation) checkExit(attempt, node); });
+            main.post(() -> { if (attempt == generation) checkExit(attempt, node, true); });
         } catch (Exception | LinkageError error) {
             closeCore();
             fail(attempt, diagnostic(error, false));
+        }
+    }
+
+    private void vibrateConnected() {
+        if (!getSharedPreferences("client", MODE_PRIVATE).getBoolean("haptics", true)) return;
+        try {
+            VibratorManager manager = getSystemService(VibratorManager.class);
+            Vibrator vibrator = manager == null ? null : manager.getDefaultVibrator();
+            if (vibrator == null || !vibrator.hasVibrator()) return;
+            VibrationEffect effect =
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK);
+            if (Build.VERSION.SDK_INT >= 33) {
+                vibrator.vibrate(
+                        effect,
+                        VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH));
+            } else {
+                vibrator.vibrate(effect);
+            }
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -475,6 +515,7 @@ public final class TunnelService extends VpnService {
         if (finishing) return;
         finishing = true;
         activeNode = null;
+        activeNodeKey = null;
         event("代理", error == null ? getString(R.string.tunnel_log_disconnected) : error);
         long attempt = ++generation;
         publish(Phase.STOPPING, getString(R.string.tunnel_releasing_vpn));
@@ -507,6 +548,7 @@ public final class TunnelService extends VpnService {
 
     @Override public void onDestroy() {
         generation++;
+        activeNodeKey = null;
         CORE.execute(this::closeCore);
         if (busy()) publish(Phase.IDLE, "");
         super.onDestroy();

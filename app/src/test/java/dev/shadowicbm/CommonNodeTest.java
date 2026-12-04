@@ -119,8 +119,8 @@ public final class CommonNodeTest {
         assertEquals("sni.example.org", anyTlsProto.get("sni_hostname").getAsString());
         assertEquals("anytls", anyTlsProto.getAsJsonObject("protocol").get("type").getAsString());
         assertEquals("secret", anyTlsProto.getAsJsonObject("protocol").get("password").getAsString());
-        assertEquals("ANYTLS · TLS · SCV", anyTls.description());
-        assertEquals("VLESS · WS · TLS", n.description());
+        assertEquals("ANYTLS / TLS / SCV", anyTls.description());
+        assertEquals("VLESS / WS / TLS", n.description());
 
         ProxyNode vlessInsecure =
                 ProxyNode.parse(base + "?security=tls&sni=sni.example.org&allowInsecure=1");
@@ -130,7 +130,7 @@ public final class CommonNodeTest {
         ProxyNode grpcNode =
                 ProxyNode.parse(
                         base + "?type=grpc&security=tls&serviceName=my.svc&host=grpc.example.org&mode=multi");
-        assertEquals("VLESS · GRPC · TLS", grpcNode.description());
+        assertEquals("VLESS / GRPC / TLS", grpcNode.description());
         JsonObject grpcTls = outbound(grpcNode).getAsJsonObject("protocol");
         assertEquals("h2", grpcTls.getAsJsonArray("alpn_protocols").get(0).getAsString());
         JsonObject grpcObj = grpcTls.getAsJsonObject("protocol");
@@ -145,7 +145,7 @@ public final class CommonNodeTest {
         ProxyNode huNode =
                 ProxyNode.parse(
                         base + "?type=httpupgrade&security=tls&path=%2Fup&host=up.example.org");
-        assertEquals("VLESS · HTTPUPGRADE · TLS", huNode.description());
+        assertEquals("VLESS / HTTPUPGRADE / TLS", huNode.description());
         JsonObject huObj = outbound(huNode).getAsJsonObject("protocol").getAsJsonObject("protocol");
         assertEquals("httpupgrade", huObj.get("type").getAsString());
         assertEquals("/up", huObj.get("path").getAsString());
@@ -161,7 +161,7 @@ public final class CommonNodeTest {
                                                         + ID
                                                         + "\",\"scy\":\"aes-128-gcm\",\"net\":\"grpc\",\"type\":\"multi\",\"tls\":\"tls\",\"path\":\"vmess.svc\",\"host\":\"vg.example.org\",\"ps\":\"VMess gRPC\"}")
                                         .getAsJsonObject()));
-        assertEquals("VMESS · GRPC · TLS", vmessGrpc.description());
+        assertEquals("VMESS / GRPC / TLS", vmessGrpc.description());
         assertEquals(
                 vmessGrpc.key,
                 ProxyNode.parse(NodeLinks.fromFields("VMess", vmessGrpc.toFields())).key);
@@ -174,7 +174,7 @@ public final class CommonNodeTest {
                                                         + ID
                                                         + "\",\"scy\":\"aes-128-gcm\",\"net\":\"httpupgrade\",\"tls\":\"tls\",\"path\":\"/vh\",\"host\":\"vh.example.org\",\"ps\":\"VMess HU\"}")
                                         .getAsJsonObject()));
-        assertEquals("VMESS · HTTPUPGRADE · TLS", vmessHu.description());
+        assertEquals("VMESS / HTTPUPGRADE / TLS", vmessHu.description());
         assertEquals(
                 vmessHu.key,
                 ProxyNode.parse(NodeLinks.fromFields("VMess", vmessHu.toFields())).key);
@@ -187,8 +187,8 @@ public final class CommonNodeTest {
                                 + ", tls: true, network: grpc, grpc-opts: {grpc-service-name: gun.svc}}\n"
                                 + "  - {name: VHu, type: trojan, server: h.example.org, port: 443, password: sec, network: httpupgrade, httpupgrade-opts: {path: /up, host: h.example.org}}\n");
         assertEquals(2, transClash.links.size());
-        assertEquals("VLESS · GRPC · TLS", ProxyNode.parse(transClash.links.get(0)).description());
-        assertEquals("TROJAN · HTTPUPGRADE · TLS", ProxyNode.parse(transClash.links.get(1)).description());
+        assertEquals("VLESS / GRPC / TLS", ProxyNode.parse(transClash.links.get(0)).description());
+        assertEquals("TROJAN / HTTPUPGRADE / TLS", ProxyNode.parse(transClash.links.get(1)).description());
 
         assertThrows(
                 IllegalArgumentException.class,
@@ -230,7 +230,7 @@ public final class CommonNodeTest {
                                 + ID
                                 + ":tuicpass@tuic.example.org:8443?sni=sni.tuic.example.org&alpn=h3&udp_relay_mode=quic&heartbeat_interval=15&allow_insecure=1#TUIC");
         assertEquals("TUIC", tuic.protocol);
-        assertEquals("TUIC · QUIC · TLS · SCV", tuic.description());
+        assertEquals("TUIC / QUIC / TLS / SCV", tuic.description());
         JsonObject tuicOut = outbound(tuic);
         assertEquals("quic", tuicOut.get("transport").getAsString());
         assertFalse(tuicOut.getAsJsonObject("quic_settings").get("verify").getAsBoolean());
@@ -250,7 +250,7 @@ public final class CommonNodeTest {
         ProxyNode snell =
                 ProxyNode.parse("snell://snellpsk@snell.example.org:6160?version=3&cipher=aes-256-gcm#Snell");
         assertEquals("Snell", snell.protocol);
-        assertEquals("SNELL · TCP", snell.description());
+        assertEquals("SNELL / TCP", snell.description());
         JsonObject snellProto = outbound(snell).getAsJsonObject("protocol");
         assertEquals("snell", snellProto.get("type").getAsString());
         assertEquals("aes-256-gcm", snellProto.get("cipher").getAsString());
@@ -271,7 +271,7 @@ public final class CommonNodeTest {
         ProxyNode http2 =
                 ProxyNode.parse("http2://alice:bob@h2.example.org:443?sni=h2.example.org&insecure=1#H2");
         assertEquals("HTTP2", http2.protocol);
-        assertEquals("HTTP2 · TLS · SCV", http2.description());
+        assertEquals("HTTP2 / TLS / SCV", http2.description());
         JsonObject h2Tls = outbound(http2).getAsJsonObject("protocol");
         assertEquals("tls", h2Tls.get("type").getAsString());
         assertEquals("h2", h2Tls.getAsJsonArray("alpn_protocols").get(0).getAsString());
@@ -283,7 +283,7 @@ public final class CommonNodeTest {
         ProxyNode naive =
                 ProxyNode.parse("naive+https://alice:bob@naive.example.org:443?sni=naive.example.org&padding=0#Naive");
         assertEquals("NaiveProxy", naive.protocol);
-        assertEquals("NAIVE · H2 · TLS", naive.description());
+        assertEquals("NAIVE / H2 / TLS", naive.description());
         JsonObject naiveTls = outbound(naive).getAsJsonObject("protocol");
         assertEquals("h2", naiveTls.getAsJsonArray("alpn_protocols").get(0).getAsString());
         JsonObject naiveInner = naiveTls.getAsJsonObject("protocol");
@@ -298,7 +298,7 @@ public final class CommonNodeTest {
         ProxyNode hy2Hop =
                 ProxyNode.parse(
                         "hysteria2://secret@hy.example.org:443?mport=443,20000-30000&hop-interval=25&sni=hy.example.org#Hy2Hop");
-        assertEquals("HY2 · QUIC · TLS · HOP", hy2Hop.description());
+        assertEquals("HY2 / QUIC / TLS / HOP", hy2Hop.description());
         JsonObject hopping =
                 outbound(hy2Hop).getAsJsonObject("protocol").getAsJsonObject("hopping");
         assertEquals("443,20000-30000", hopping.get("ports").getAsString());
@@ -317,7 +317,7 @@ public final class CommonNodeTest {
                                 + "@enc.example.org:443?security=none&type=tcp&encryption="
                                 + vlessEnc
                                 + "&flow=xtls-rprx-vision#VlessEnc");
-        assertEquals("VLESS · TCP · ENC", vlessPlainEnc.description());
+        assertEquals("VLESS / TCP / ENC", vlessPlainEnc.description());
         JsonObject vlessProto = outbound(vlessPlainEnc).getAsJsonObject("protocol");
         assertEquals("vless", vlessProto.get("type").getAsString());
         assertEquals(vlessEnc, vlessProto.get("encryption").getAsString());
@@ -354,7 +354,7 @@ public final class CommonNodeTest {
                                 + "#SS%20WSS");
         assertEquals("Shadowsocks", ssWss.protocol);
         assertEquals("ws", ssWss.transport);
-        assertEquals("SS · WS · TLS · SCV", ssWss.description());
+        assertEquals("SS / WS / TLS / SCV", ssWss.description());
         JsonObject wssTls = outbound(ssWss).getAsJsonObject("protocol");
         assertEquals("tls", wssTls.get("type").getAsString());
         assertEquals("cdn.example.org", wssTls.get("sni_hostname").getAsString());
@@ -373,7 +373,7 @@ public final class CommonNodeTest {
                                         "shadow-tls;host=www.microsoft.com;password=stsecret;version=3")
                                 + "#SS%20ST");
         assertEquals("Shadowsocks", ssShadowTls.protocol);
-        assertEquals("SS · SHADOWTLS", ssShadowTls.description());
+        assertEquals("SS / SHADOWTLS", ssShadowTls.description());
         JsonObject stProto = outbound(ssShadowTls).getAsJsonObject("protocol");
         assertEquals("shadowtls", stProto.get("type").getAsString());
         assertEquals("stsecret", stProto.get("password").getAsString());
@@ -396,7 +396,7 @@ public final class CommonNodeTest {
                                 + "&mux=1&mux-padding=1#TrojanGo");
         assertEquals("Trojan", trojanGo.protocol);
         assertEquals("tcp", trojanGo.transport);
-        assertEquals("TROJAN · TCP · TLS · SS · MUX", trojanGo.description());
+        assertEquals("TROJAN / TCP / TLS / SS / MUX", trojanGo.description());
         JsonObject tgInner =
                 outbound(trojanGo).getAsJsonObject("protocol").getAsJsonObject("protocol");
         assertEquals("trojan", tgInner.get("type").getAsString());
@@ -425,9 +425,9 @@ public final class CommonNodeTest {
                                 + "  - {name: TGo, type: trojan, server: tg.example.org, port: 443, password: trpass, sni: tg.example.org, ss-opts: {enabled: true, method: aes-128-gcm, password: inner}, smux: {enabled: true, protocol: h2mux, padding: true}}\n");
         assertEquals(3, clashFeed.links.size());
         assertEquals(0, clashFeed.skipped);
-        assertEquals("SS · WS · TLS · SCV", ProxyNode.parse(clashFeed.links.get(0)).description());
-        assertEquals("SS · SHADOWTLS", ProxyNode.parse(clashFeed.links.get(1)).description());
-        assertEquals("TROJAN · TCP · TLS · SS · MUX", ProxyNode.parse(clashFeed.links.get(2)).description());
+        assertEquals("SS / WS / TLS / SCV", ProxyNode.parse(clashFeed.links.get(0)).description());
+        assertEquals("SS / SHADOWTLS", ProxyNode.parse(clashFeed.links.get(1)).description());
+        assertEquals("TROJAN / TCP / TLS / SS / MUX", ProxyNode.parse(clashFeed.links.get(2)).description());
 
         String conf =
                 "[General]\n"
@@ -470,9 +470,9 @@ public final class CommonNodeTest {
         assertEquals("WireGuard", wgSec.protocol);
         assertEquals("wg2.example.com", wgSec.address);
         assertEquals("1320", wgSec.toFields().get("mtu"));
-        assertEquals("SS · WS · TLS", ProxyNode.parse(confFeed.links.get(2)).description());
-        assertEquals("SS · SHADOWTLS", ProxyNode.parse(confFeed.links.get(3)).description());
-        assertEquals("TROJAN · TCP · TLS · SS · MUX", ProxyNode.parse(confFeed.links.get(4)).description());
+        assertEquals("SS / WS / TLS", ProxyNode.parse(confFeed.links.get(2)).description());
+        assertEquals("SS / SHADOWTLS", ProxyNode.parse(confFeed.links.get(3)).description());
+        assertEquals("TROJAN / TCP / TLS / SS / MUX", ProxyNode.parse(confFeed.links.get(4)).description());
     }
 
     @Test
@@ -781,7 +781,7 @@ public final class CommonNodeTest {
                                 + NodeLinks.encode(pinB64)
                                 + "#Juicity");
         assertEquals("Juicity", juicity.protocol);
-        assertEquals("JUICITY · QUIC · PIN", juicity.description());
+        assertEquals("JUICITY / QUIC / PIN", juicity.description());
         JsonObject jOut = outbound(juicity);
         assertEquals("quic", jOut.get("transport").getAsString());
         assertEquals("juicity", jOut.getAsJsonObject("protocol").get("type").getAsString());
@@ -800,7 +800,7 @@ public final class CommonNodeTest {
                         "relay+wss://alice:bob@r.example.org:443?path=%2Frel&host=cdn.example.org&sni=sni.r.example.org&insecure=1#Relay");
         assertEquals("Relay", relayWss.protocol);
         assertEquals("ws", relayWss.transport);
-        assertEquals("RELAY · WS · TLS · SCV", relayWss.description());
+        assertEquals("RELAY / WS / TLS / SCV", relayWss.description());
         JsonObject rTls = outbound(relayWss).getAsJsonObject("protocol");
         assertEquals("tls", rTls.get("type").getAsString());
         JsonObject rWs = rTls.getAsJsonObject("protocol");
@@ -813,7 +813,7 @@ public final class CommonNodeTest {
         ProxyNode naiveQuic =
                 ProxyNode.parse("naive+quic://alice:bob@h3.example.org:443?sni=sni.h3.example.org#NaiveQUIC");
         assertEquals("HTTP3", naiveQuic.protocol);
-        assertEquals("HTTP3 · QUIC · PAD", naiveQuic.description());
+        assertEquals("HTTP3 / QUIC / PAD", naiveQuic.description());
         JsonObject h3Out = outbound(naiveQuic);
         assertEquals("quic", h3Out.get("transport").getAsString());
         assertEquals("http3", h3Out.getAsJsonObject("protocol").get("type").getAsString());
@@ -841,7 +841,7 @@ public final class CommonNodeTest {
                 ProxyNode.parse(
                         "masque://m.example.org:443?path=%2Fwarp&sni=cloudflareclient.com&address=172.16.0.2/32&mtu=1280&token=secret-tok#WARP");
         assertEquals("MASQUE", masque.protocol);
-        assertEquals("MASQUE · H3 · IP", masque.description());
+        assertEquals("MASQUE / H3 / IP", masque.description());
         JsonObject mOut = outbound(masque);
         assertEquals("quic", mOut.get("transport").getAsString());
         assertEquals("masque", mOut.getAsJsonObject("protocol").get("type").getAsString());
@@ -852,7 +852,7 @@ public final class CommonNodeTest {
                 ProxyNode.parse(
                         "hysteria://hy1.example.org:443?auth=secret&upmbps=15&downmbps=80&peer=hy1.example.org&insecure=1#Hy1");
         assertEquals("Hysteria", hy1.protocol);
-        assertEquals("HY1 · QUIC · TLS · SCV", hy1.description());
+        assertEquals("HY1 / QUIC / TLS / SCV", hy1.description());
         JsonObject hy1Proto = outbound(hy1).getAsJsonObject("protocol");
         assertEquals("hysteria1", hy1Proto.get("type").getAsString());
         assertEquals(15L, hy1Proto.get("up_mbps").getAsLong());
@@ -863,7 +863,7 @@ public final class CommonNodeTest {
                         "brook://wssserver?wssserver=wss%3A%2F%2Fbk.example.org%3A443%2Fws&password=bkpass&name=Official%20Brook");
         assertEquals("Brook", brookOfficial.protocol);
         assertEquals("ws", brookOfficial.transport);
-        assertEquals("BROOK · WS · TLS", brookOfficial.description());
+        assertEquals("BROOK / WS / TLS", brookOfficial.description());
         assertEquals("Official Brook", brookOfficial.name);
 
         ProxyNode ssr =
@@ -878,7 +878,7 @@ public final class CommonNodeTest {
                                                 + NodeLinks.b64Url("SSR HK")));
         assertEquals("ShadowsocksR", ssr.protocol);
         assertEquals("SSR HK", ssr.name);
-        assertEquals("SSR · HTTP_SIMPLE", ssr.description());
+        assertEquals("SSR / HTTP_SIMPLE", ssr.description());
         assertEquals("SSR New", ProxyNode.parse(ssr.shareAs("SSR New")).name);
 
         String clash =
@@ -893,5 +893,222 @@ public final class CommonNodeTest {
         assertEquals("Hysteria", ProxyNode.parse(feed.links.get(1)).protocol);
         assertEquals("Brook", ProxyNode.parse(feed.links.get(2)).protocol);
         assertEquals("ShadowsocksR", ProxyNode.parse(feed.links.get(3)).protocol);
+    }
+
+    @Test
+    public void parsesSshTrustTunnelAndSudoku() {
+        String sampleUserKey =
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+                        + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+                        + "QyNTUxOQAAACDakz1WzIBRl3FFU9B9uIfG4Vq/kDxT0Six58WVkk4A0gAAAJAppuXRKabl\n"
+                        + "0QAAAAtzc2gtZWQyNTUxOQAAACDakz1WzIBRl3FFU9B9uIfG4Vq/kDxT0Six58WVkk4A0g\n"
+                        + "AAAEAwDd28y50D0qCJRkbefaz3BqvHE0b0PS86KAg82sKfwtqTPVbMgFGXcUVT0H24h8bh\n"
+                        + "Wr+QPFPRKLHnxZWSTgDSAAAACXRlc3QtdXNlcgECAwQ=\n"
+                        + "-----END OPENSSH PRIVATE KEY-----";
+        String sampleHostPub =
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOj2svSK56fQmXeX9PvxfXbUO2JAZ+miDFVkWz54BnTm";
+
+        ProxyNode sshPw = ProxyNode.parse("ssh://alice:secret@ssh.example.org:2222#SSH-PW");
+        assertEquals("SSH", sshPw.protocol);
+        assertEquals("tcp", sshPw.transport);
+        assertEquals("SSH / TCP", sshPw.description());
+        JsonObject sshPwProto = outbound(sshPw).getAsJsonObject("protocol");
+        assertEquals("ssh", sshPwProto.get("type").getAsString());
+        assertEquals("alice", sshPwProto.get("username").getAsString());
+        assertEquals("secret", sshPwProto.get("password").getAsString());
+
+        ProxyNode sshKey =
+                ProxyNode.parse(
+                        "ssh://bob@ssh.example.org?private_key="
+                                + NodeLinks.encode(sampleUserKey)
+                                + "&passphrase="
+                                + NodeLinks.encode("kp#1")
+                                + "&host_key="
+                                + NodeLinks.encode(sampleHostPub)
+                                + "&client_version="
+                                + NodeLinks.encode("SSH-2.0-OpenSSH_9.6")
+                                + "#SSH-Key");
+        assertEquals("SSH", sshKey.protocol);
+        assertEquals(22, sshKey.port);
+        JsonObject sshKeyProto = outbound(sshKey).getAsJsonObject("protocol");
+        assertEquals("bob", sshKeyProto.get("username").getAsString());
+        assertEquals(sampleUserKey, sshKeyProto.get("private_key").getAsString());
+        assertEquals("kp#1", sshKeyProto.get("private_key_passphrase").getAsString());
+        assertEquals(sampleHostPub, sshKeyProto.getAsJsonArray("host_key").get(0).getAsString());
+        assertEquals("SSH-2.0-OpenSSH_9.6", sshKeyProto.get("client_version").getAsString());
+        ProxyNode sshRound = ProxyNode.parse(NodeLinks.fromFields("SSH", sshKey.toFields()));
+        assertEquals(sshKey.config(), sshRound.config());
+
+        ProxyNode ttH2 =
+                ProxyNode.parse("trusttunnel://u1:p1@tt.example.org:443?sni=cdn.tt.example.org#TTH2");
+        assertEquals("TrustTunnel", ttH2.protocol);
+        assertEquals("http2", ttH2.transport);
+        assertEquals("TRUSTTUNNEL / H2", ttH2.description());
+        JsonObject ttH2Tls = outbound(ttH2).getAsJsonObject("protocol");
+        assertEquals("tls", ttH2Tls.get("type").getAsString());
+        assertEquals("cdn.tt.example.org", ttH2Tls.get("sni_hostname").getAsString());
+        assertEquals("trusttunnel", ttH2Tls.getAsJsonObject("protocol").get("type").getAsString());
+
+        ProxyNode ttH3 =
+                ProxyNode.parse(
+                        "tt://u2:p2@tt3.example.org:8443?proto=http3&sni=h3.tt.example.org&insecure=1#TTH3");
+        assertEquals("TrustTunnel", ttH3.protocol);
+        assertEquals("quic", ttH3.transport);
+        assertEquals("TRUSTTUNNEL / H3 / SCV", ttH3.description());
+        JsonObject ttH3Out = outbound(ttH3);
+        assertEquals("quic", ttH3Out.get("transport").getAsString());
+        assertEquals(
+                "h3",
+                ttH3Out.getAsJsonObject("quic_settings")
+                        .getAsJsonArray("alpn_protocols")
+                        .get(0)
+                        .getAsString());
+        assertEquals("trusttunnel_h3", ttH3Out.getAsJsonObject("protocol").get("type").getAsString());
+        ProxyNode ttH3Round =
+                ProxyNode.parse(NodeLinks.fromFields("TrustTunnel", ttH3.toFields()));
+        assertEquals(ttH3.config(), ttH3Round.config());
+
+        ProxyNode sudokuPacked =
+                ProxyNode.parse(
+                        "sudoku://mypsk@sd.example.org:443?aead=aes-128-gcm&table_type=prefer_ascii&pure_downlink=0&http_mask=0&padding_min=2&padding_max=10#SDPacked");
+        assertEquals("Sudoku", sudokuPacked.protocol);
+        assertEquals("packed", sudokuPacked.transport);
+        assertEquals("SUDOKU / PACKED", sudokuPacked.description());
+        JsonObject sdProto = outbound(sudokuPacked).getAsJsonObject("protocol");
+        assertEquals("sudoku", sdProto.get("type").getAsString());
+        assertEquals("mypsk", sdProto.get("key").getAsString());
+        assertEquals("aes-128-gcm", sdProto.get("aead_method").getAsString());
+        assertEquals("prefer_ascii", sdProto.get("table_type").getAsString());
+        assertFalse(sdProto.get("enable_pure_downlink").getAsBoolean());
+        assertFalse(sdProto.get("http_mask").getAsBoolean());
+        ProxyNode sdRound =
+                ProxyNode.parse(NodeLinks.fromFields("Sudoku", sudokuPacked.toFields()));
+        assertEquals(sudokuPacked.config(), sdRound.config());
+
+        String shortJson =
+                "{\"h\":\"sd2.example.org\",\"p\":8443,\"k\":\"shortpsk\",\"a\":\"ascii\",\"x\":false,\"m\":true}";
+        ProxyNode sudokuShort = ProxyNode.parse("sudoku://" + NodeLinks.b64Url(shortJson) + "#SDShort");
+        assertEquals("Sudoku", sudokuShort.protocol);
+        assertEquals("SDShort", sudokuShort.name);
+        JsonObject sdShortProto = outbound(sudokuShort).getAsJsonObject("protocol");
+        assertEquals("shortpsk", sdShortProto.get("key").getAsString());
+        assertEquals("none", sdShortProto.get("aead_method").getAsString());
+        assertEquals("prefer_ascii", sdShortProto.get("table_type").getAsString());
+        assertFalse(sdShortProto.get("enable_pure_downlink").getAsBoolean());
+        assertFalse(sdShortProto.get("http_mask").getAsBoolean());
+
+        String clash =
+                "proxies:\n"
+                        + "  - {name: SSH1, type: ssh, server: ssh.example.org, port: 22, username: alice, password: pw, host-key: [\""
+                        + sampleHostPub
+                        + "\"]}\n"
+                        + "  - {name: TT2, type: trusttunnel, server: tt.example.org, port: 443, username: u, password: p, proto: http2}\n"
+                        + "  - {name: TT3, type: trusttunnel, server: tt3.example.org, port: 443, username: u, password: p, proto: http3, skip-cert-verify: true}\n"
+                        + "  - {name: SD1, type: sudoku, server: sd.example.org, port: 443, key: k1, aead-method: chacha20-poly1305, table-type: up_ascii_down_entropy, enable-pure-downlink: false}\n";
+        SubscriptionFeed clashFeed = SubscriptionFeed.parse(clash);
+        assertEquals(4, clashFeed.links.size());
+        assertEquals("SSH", ProxyNode.parse(clashFeed.links.get(0)).protocol);
+        assertEquals("TrustTunnel", ProxyNode.parse(clashFeed.links.get(1)).protocol);
+        assertEquals("quic", ProxyNode.parse(clashFeed.links.get(2)).transport);
+        assertEquals("packed", ProxyNode.parse(clashFeed.links.get(3)).transport);
+
+        String conf =
+                "[Proxy]\n"
+                        + "SSH-Conf = ssh, ssh.example.org, 22, username=alice, password=pw\n"
+                        + "TT-Conf = trusttunnel, tt.example.org, 443, username=u, password=p, proto=http3, skip-cert-verify=true\n"
+                        + "SD-Conf = sudoku, sd.example.org, 443, key=k2, aead-method=aes-128-gcm, table-type=prefer_ascii, http-mask=false\n";
+        SubscriptionFeed confFeed = SubscriptionFeed.parse(conf);
+        assertEquals(3, confFeed.links.size());
+        assertEquals("SSH", ProxyNode.parse(confFeed.links.get(0)).protocol);
+        assertEquals("quic", ProxyNode.parse(confFeed.links.get(1)).transport);
+        assertEquals("aes-128-gcm", outbound(ProxyNode.parse(confFeed.links.get(2))).getAsJsonObject("protocol").get("aead_method").getAsString());
+    }
+
+    @Test
+    public void parsesShadowrocketQrSubscriptionsAndNodeFormats() {
+        String subUrl = "https://sub.example.com/api/v1/client/subscribe?token=abc123";
+        String subB64 =
+                Base64.getUrlEncoder()
+                        .withoutPadding()
+                        .encodeToString(subUrl.getBytes(StandardCharsets.UTF_8));
+        SubscriptionFeed.ScannedSubscription sub =
+                SubscriptionFeed.parseScanLink("sub://" + subB64 + "?remarks=My%20Airport");
+        assertNotNull(sub);
+        assertEquals(subUrl, sub.url);
+        assertEquals("My Airport", sub.name);
+
+        SubscriptionFeed.ScannedSubscription wrappedSub =
+                SubscriptionFeed.parseScanLink("shadowrocket://add/sub://" + subB64 + "#Tag");
+        assertNotNull(wrappedSub);
+        assertEquals(subUrl, wrappedSub.url);
+        assertEquals("Tag", wrappedSub.name);
+
+        SubscriptionFeed.ScannedSubscription plainSub =
+                SubscriptionFeed.parseScanLink("https://feed.example/sub.txt");
+        assertNotNull(plainSub);
+        assertEquals("https://feed.example/sub.txt", plainSub.url);
+
+        String vlessWsAuth =
+                Base64.getEncoder()
+                        .encodeToString(
+                                ("auto:" + ID + "@vless.example.org:443")
+                                        .getBytes(StandardCharsets.UTF_8));
+        ProxyNode vlessWs =
+                ProxyNode.parse(
+                        "vless://"
+                                + vlessWsAuth
+                                + "?obfs=websocket&tls=1&peer=sni.example.org&path=%2Fws&obfsParam=%7B%22Host%22%3A%22cdn.example.org%22%7D&remarks=SR%20VLESS");
+        assertEquals("VLESS", vlessWs.protocol);
+        assertEquals("SR VLESS", vlessWs.name);
+        assertEquals("ws", vlessWs.transport);
+        assertEquals("VLESS / WS / TLS", vlessWs.description());
+        JsonObject vlessTls = outbound(vlessWs).getAsJsonObject("protocol");
+        assertEquals("tls", vlessTls.get("type").getAsString());
+        assertEquals("sni.example.org", vlessTls.get("sni_hostname").getAsString());
+        JsonObject vlessInnerWs = vlessTls.getAsJsonObject("protocol");
+        assertEquals("websocket", vlessInnerWs.get("type").getAsString());
+        assertEquals(
+                "cdn.example.org",
+                vlessInnerWs.getAsJsonObject("matching_headers").get("Host").getAsString());
+
+        String vlessRealityAuth =
+                Base64.getEncoder()
+                        .encodeToString(
+                                ("none:" + ID + "@reality.example.org:443")
+                                        .getBytes(StandardCharsets.UTF_8));
+        String pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        ProxyNode vlessReality =
+                ProxyNode.parse(
+                        "shadowrocket://add/vless://"
+                                + vlessRealityAuth
+                                + "?tls=1&xtls=2&peer=www.apple.com&pbk="
+                                + pbk
+                                + "&sid=0102&remarks=SR%20Reality");
+        assertEquals("VLESS", vlessReality.protocol);
+        assertEquals("SR Reality", vlessReality.name);
+        assertEquals("VLESS / TCP / REALITY", vlessReality.description());
+        JsonObject realityObj = outbound(vlessReality).getAsJsonObject("protocol");
+        assertEquals("reality", realityObj.get("type").getAsString());
+        assertTrue(realityObj.get("vision").getAsBoolean());
+        assertEquals("www.apple.com", realityObj.get("sni_hostname").getAsString());
+
+        String socksAuth =
+                Base64.getEncoder()
+                        .encodeToString(
+                                "alice:secret@socks.example.org:1080"
+                                        .getBytes(StandardCharsets.UTF_8));
+        ProxyNode socksTls =
+                ProxyNode.parse(
+                        "socks://" + socksAuth + "?tls=1&tfo=1&remarks=SR%20Socks");
+        assertEquals("SOCKS5-TLS", socksTls.protocol);
+        assertEquals("SR Socks", socksTls.name);
+        assertEquals("SOCKS5 / TLS", socksTls.description());
+        JsonObject socksOuter = outbound(socksTls).getAsJsonObject("protocol");
+        assertEquals("tls", socksOuter.get("type").getAsString());
+        assertEquals("alice", socksOuter.getAsJsonObject("protocol").get("username").getAsString());
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ProxyNode.parse("https://feed.example?token=subscription"));
     }
 }

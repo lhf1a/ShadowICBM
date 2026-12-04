@@ -66,6 +66,8 @@
     <string name="add_node">Add node</string>
     <string name="edit_node">Edit node</string>
     <string name="edit_node_desc">Edit %1$s</string>
+    <string name="delete_node_group_title">Delete group?</string>
+    <string name="delete_node_group_message">Remove %1$s and the nodes in this group.</string>
     <string name="sort_latency_asc_desc">Sort %1$s by latency ascending</string>
     <string name="sort_latency_cancel_desc">Clear latency sort for %1$s</string>
     <string name="sort_latency_testing_desc">Testing latency and sorting %1$s</string>
@@ -91,6 +93,10 @@
     <string name="scan_camera_permission_add">Allow camera access in app permissions, or import from share links.</string>
     <string name="scan_camera_permission_config">Allow camera access in app permissions, or import config via URL or local file.</string>
     <string name="scan_invalid_config_qr">QR code is not a valid config URL or rule configuration.</string>
+    <string name="scan_from_gallery">From gallery</string>
+    <string name="scan_image_no_qr">No QR code found in the selected image</string>
+    <string name="scan_torch_on">Turn on flashlight</string>
+    <string name="scan_torch_off">Turn off flashlight</string>
 
     <!-- Config Page -->
     <string name="config_local_files">Local files</string>
@@ -285,6 +291,19 @@
     <string name="field_reality_pbk">REALITY public key</string>
     <string name="field_short_id_optional">Short ID (optional)</string>
     <string name="field_flow">Flow</string>
+    <string name="field_ssh_private_key_optional">SSH private key (PEM/OpenSSH, optional)</string>
+    <string name="field_ssh_passphrase_optional">Private key passphrase (optional)</string>
+    <string name="field_ssh_host_key_optional">Host public key (optional)</string>
+    <string name="field_ssh_client_version_optional">SSH client version (optional)</string>
+    <string name="field_sudoku_key">Sudoku key (PSK)</string>
+    <string name="field_sudoku_table_type">Encoding table</string>
+    <string name="field_sudoku_pure_downlink">Pure downlink</string>
+    <string name="field_sudoku_padding_min">Min padding % (0-100)</string>
+    <string name="field_sudoku_padding_max">Max padding % (0-100)</string>
+    <string name="field_sudoku_custom_table_optional">Custom table (optional)</string>
+    <string name="field_sudoku_http_mask">HTTP mask</string>
+    <string name="field_sudoku_http_mask_host_optional">HTTP mask Host (optional)</string>
+    <string name="field_sudoku_http_mask_path_optional">HTTP mask path root (optional)</string>
     <string name="error_reality_sni_required">Enter a server name (SNI) for REALITY</string>
     <string name="type_summary_subscribe">Sync share links, Base64, and Clash configs</string>
     <string name="type_summary_shadowsocks">AEAD &amp; 2022 · v2ray-plugin / ShadowTLS v3</string>
@@ -309,6 +328,9 @@
     <string name="type_summary_http2">HTTP/2 CONNECT over TLS</string>
     <string name="type_summary_http3">HTTP/3 CONNECT over QUIC · NaiveProxy QUIC</string>
     <string name="type_summary_naiveproxy">HTTP/2 + TLS with traffic padding</string>
+    <string name="type_summary_ssh">SSH direct-tcpip tunnel · Password / public key</string>
+    <string name="type_summary_trusttunnel">AdGuard TrustTunnel · HTTP/2 &amp; HTTP/3 QUIC</string>
+    <string name="type_summary_sudoku">Sudoku AEAD obfuscation · KIP handshake</string>
     <string name="subscription_saved">Subscription saved (%1$d nodes)</string>
     <string name="subscription_saved_skipped">Subscription saved (%1$d nodes, %2$d skipped)</string>
     <string name="node_saved">Node saved</string>

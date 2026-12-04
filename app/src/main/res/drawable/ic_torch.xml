@@ -1,0 +1,8 @@
+<!-- Google Material Symbols Rounded: flashlight_on, 24px, FILL 0. Apache-2.0. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="960" android:viewportHeight="960">
+    <group android:translateY="960">
+        <path android:fillColor="#FF000000" android:pathData="M320-120v-440l-80-120v-120q0-33 23.5-56.5T320-880h320q33 0 56.5 23.5T720-800v120l-80 120v440q0 33-23.5 56.5T560-80H400q-33 0-56.5-23.5T320-120Zm80-680v80h160v-80H400Zm0 240v400h160v-400l80-120v-40H320v40l80 120Zm80 200q25 0 42.5-17.5T540-420q0-25-17.5-42.5T480-480q-25 0-42.5 17.5T420-420q0 25 17.5 42.5T480-360Z" />
+    </group>
+</vector>

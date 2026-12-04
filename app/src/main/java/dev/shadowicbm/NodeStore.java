@@ -355,6 +355,18 @@ final class NodeStore extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
+    void removeLocalNodes() {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("local_nodes", null, null);
+            pruneSubscriptionNodes(db);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     private static void pruneSubscriptionNodes(SQLiteDatabase db) {
         db.execSQL("DELETE FROM nodes WHERE key NOT IN (SELECT node FROM local_nodes) AND key NOT IN (SELECT node FROM subscription_nodes)");
         db.execSQL("DELETE FROM selection WHERE node NOT IN (SELECT key FROM nodes)");
