@@ -9,12 +9,17 @@ import com.google.gson.JsonParser;
 import org.junit.Test;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -161,6 +166,14 @@ public final class RouteProfileTest {
                 RouteProfile.suggestName(
                         URI.create("https://example.com/sub"),
                         "attachment; filename=\"default.conf\""));
+        assertEquals(
+                "clash-meta-partial-v2.yaml",
+                RouteProfile.suggestName(
+                        URI.create("https://example.com/clash-meta-partial-v2.yaml"), null, true));
+        assertEquals(
+                "One Clash Config.yaml",
+                RouteProfile.normalizeCustomName("One Clash Config", true));
+        assertEquals("my.yml", RouteProfile.normalizeCustomName("my.yml", false));
     }
 
     @Test
@@ -347,7 +360,7 @@ public final class RouteProfileTest {
             String url = "http://127.0.0.1:" + server.getLocalPort() + "/v1/open/bfs/" + longHash;
             RouteProfile.RemoteConfig remote = RouteProfile.fetch(url);
             reply.get(5, TimeUnit.SECONDS);
-            assertEquals("127.0.0.1.conf", remote.name);
+            assertEquals("127.0.0.1.yaml", remote.name);
             assertEquals(4, remote.profile.ruleCount());
             assertEquals("DIRECT", remote.profile.policyFor("gov.cn", RouteProfile.CONFIG));
             SubscriptionFeed synced = SubscriptionFeed.parseConfigProxies(remote.body);
@@ -360,6 +373,306 @@ public final class RouteProfileTest {
                 "MySub.conf",
                 RouteProfile.suggestName(
                         URI.create("https://sub.example.com/v1/" + "x".repeat(90) + ".dat#MySub")));
+    }
+
+    @Test
+    public void parsesClashMetaPartialConfigWithExtendedGeoipAndMihomoRules() {
+        String clashMetaPartial =
+                "p_anchor: &proxy_def {type: select, proxies: [PROXY, DIRECT]}\n"
+                        + "proxy-groups:\n"
+                        + "  - {name: Auto, <<: *proxy_def}\n"
+                        + "rules:\n"
+                        + "  - DOMAIN-SUFFIX,*.example.org,Auto\n"
+                        + "  - GEOIP,telegram,Auto,no-resolve\n"
+                        + "  - GEOIP,google,Auto,no-resolve\n"
+                        + "  - GEOIP,netflix,Auto,no-resolve\n"
+                        + "  - GEOIP,cloudflare,Auto,no-resolve\n"
+                        + "  - GEOIP,US,Auto,no-resolve\n"
+                        + "  - GEOIP,geolocation-!cn,Auto,no-resolve\n"
+                        + "  - GEOIP,CN,DIRECT,src\n"
+                        + "  - IP-CIDR,192.168.1.0/24,DIRECT,src\n"
+                        + "  - SUB-RULE,(NETWORK,tcp),sub-tcp\n"
+                        + "  - SRC-IP-ASN,9808,DIRECT\n"
+                        + "  - SRC-IP-SUFFIX,192.168.1.1/8,DIRECT\n"
+                        + "  - PROCESS-NAME-WILDCARD,*chrome*,DIRECT\n"
+                        + "  - PROCESS-PATH-WILDCARD,*/bin/*,DIRECT\n"
+                        + "  - REMATCH-NAME,foo,Auto\n"
+                        + "  - GEOIP,private,DIRECT,no-resolve\n"
+                        + "  - GEOIP,CN,DIRECT,no-resolve\n"
+                        + "  - MATCH,Auto\n";
+
+        RouteProfile parsed = RouteProfile.parse(clashMetaPartial);
+        assertEquals(3, parsed.ruleCount());
+        assertEquals(14, parsed.skipped);
+        assertEquals("PROXY", parsed.policyFor("sub.example.org", RouteProfile.CONFIG));
+        assertEquals("DIRECT", parsed.policyFor("192.168.1.10", RouteProfile.CONFIG));
+        assertEquals("PROXY", parsed.policyFor("unmatched.example.net", RouteProfile.CONFIG));
+
+        JsonArray cfg =
+                JsonParser.parseString(
+                                parsed.apply(
+                                        base,
+                                        RouteProfile.CONFIG,
+                                        1500,
+                                        "1.1.1.1",
+                                        "/data/geoip-cn.srs",
+                                        17))
+                        .getAsJsonArray();
+        JsonObject rsGroup = cfg.get(0).getAsJsonObject();
+        assertEquals("geoip-cn", rsGroup.get("rule_source_group").getAsString());
+        assertEquals("/data/geoip-cn.srs", rsGroup.getAsJsonArray("rules").get(0).getAsString());
+        JsonObject tun = cfg.get(3).getAsJsonObject();
+        JsonArray compiledRules = tun.getAsJsonArray("rules");
+        // DOMAIN-SUFFIX + GEOIP(private -> LAN_CIDRS) + GEOIP(CN -> geoip-cn) + MATCH fallback
+        assertEquals(4, compiledRules.size());
+        assertTrue(
+                compiledRules
+                        .get(1)
+                        .getAsJsonObject()
+                        .getAsJsonObject("conditions")
+                        .getAsJsonArray("ip_cidr")
+                        .size()
+                        > 0);
+        assertEquals(
+                "geoip-cn",
+                compiledRules
+                        .get(2)
+                        .getAsJsonObject()
+                        .getAsJsonObject("conditions")
+                        .get("rule_source_group")
+                        .getAsString());
+
+        for (String badGeoip :
+                new String[] {
+                    "GEOIP,,DIRECT",
+                    "GEOIP,bad code,DIRECT",
+                    "GEOIP,192.168.1.0/24,DIRECT",
+                    "GEOIP,---,DIRECT"
+                }) {
+            String err =
+                    assertThrows(
+                                    IllegalArgumentException.class,
+                                    () -> RouteProfile.parse("rules:\n  - " + badGeoip + "\n"))
+                            .getMessage();
+            assertTrue(
+                    badGeoip + ": " + err,
+                    err != null
+                            && (err.contains("第 1 条规则") || err.contains("Rule 1"))
+                            && err.contains("GEOIP"));
+        }
+    }
+
+    private static byte[] pbVarint(int value) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int v = value;
+        while ((v & ~0x7f) != 0) {
+            out.write((v & 0x7f) | 0x80);
+            v >>>= 7;
+        }
+        out.write(v);
+        return out.toByteArray();
+    }
+
+    private static byte[] pbBytes(int tag, byte[] payload) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] key = pbVarint((tag << 3) | 2);
+        byte[] len = pbVarint(payload.length);
+        out.write(key, 0, key.length);
+        out.write(len, 0, len.length);
+        out.write(payload, 0, payload.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] pbVarintField(int tag, int value) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] key = pbVarint(tag << 3);
+        byte[] val = pbVarint(value);
+        out.write(key, 0, key.length);
+        out.write(val, 0, val.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] p : parts) out.write(p, 0, p.length);
+        return out.toByteArray();
+    }
+
+    @Test
+    public void supportsNonStandardGeoDatRuleProvidersTransitiveGroupsAndClashFilenames()
+            throws Exception {
+        byte[] cidrV4 =
+                concat(
+                        pbBytes(1, new byte[] {1, 2, 3, 0}),
+                        pbVarintField(2, 24));
+        byte[] geoipDat =
+                concat(
+                        pbBytes(1, concat(pbBytes(1, "telegram".getBytes(StandardCharsets.UTF_8)), pbBytes(2, cidrV4))),
+                        pbBytes(1, concat(pbBytes(1, "custom-isp".getBytes(StandardCharsets.UTF_8)), pbBytes(2, cidrV4))),
+                        pbBytes(1, concat(pbBytes(1, "cn".getBytes(StandardCharsets.UTF_8)), pbBytes(2, cidrV4))),
+                        pbBytes(1, concat(pbBytes(1, "dup".getBytes(StandardCharsets.UTF_8)), pbBytes(2, cidrV4))),
+                        pbBytes(1, concat(pbBytes(1, "DUP".getBytes(StandardCharsets.UTF_8)), pbBytes(2, cidrV4))));
+        Set<String> ipCats = GeoAssets.scanDatCategories(geoipDat, true);
+        assertEquals(Set.of("telegram", "custom-isp", "cn"), ipCats);
+
+        byte[] asciiDomain =
+                concat(
+                        pbVarintField(1, 2),
+                        pbBytes(2, "google.com".getBytes(StandardCharsets.US_ASCII)));
+        byte[] badUtf8Domain =
+                concat(
+                        pbVarintField(1, 2),
+                        pbBytes(2, "测试.example".getBytes(StandardCharsets.UTF_8)));
+        byte[] geositeDat =
+                concat(
+                        pbBytes(1, concat(pbBytes(1, "geolocation-!cn".getBytes(StandardCharsets.UTF_8)), pbBytes(2, asciiDomain))),
+                        pbBytes(1, concat(pbBytes(1, "google".getBytes(StandardCharsets.UTF_8)), pbBytes(2, asciiDomain))),
+                        pbBytes(1, concat(pbBytes(1, "broken-utf8".getBytes(StandardCharsets.UTF_8)), pbBytes(2, badUtf8Domain))));
+        Set<String> siteCats = GeoAssets.scanDatCategories(geositeDat, false);
+        assertEquals(Set.of("geolocation-!cn", "google"), siteCats);
+
+        assertThrows(
+                IOException.class,
+                () -> GeoAssets.scanDatCategories("<html>not a dat</html>".getBytes(StandardCharsets.UTF_8), true));
+        assertThrows(
+                IOException.class,
+                () -> GeoAssets.scanDatCategories(new byte[] {0x00, 0x01, 0x02, 0x03}, false));
+
+        String clashYaml =
+                "geox-url:\n"
+                        + "  geoip: https://example.com/custom-geoip.dat\n"
+                        + "  geosite: https://example.com/custom-geosite.dat\n"
+                        + "  mmdb: https://example.com/country.mmdb\n"
+                        + "rule-providers:\n"
+                        + "  my_ads:\n"
+                        + "    type: http\n"
+                        + "    behavior: domain\n"
+                        + "    format: mrs\n"
+                        + "    url: https://example.com/ads.mrs\n"
+                        + "  my_lan:\n"
+                        + "    type: http\n"
+                        + "    behavior: ipcidr\n"
+                        + "    url: https://example.com/lan.yaml\n"
+                        + "proxy-groups:\n"
+                        + "  - {name: Domestic, type: select, proxies: [DIRECT]}\n"
+                        + "  - {name: Apple, type: select, proxies: [Domestic]}\n"
+                        + "rules:\n"
+                        + "  - RULE-SET,my_ads,REJECT,no-resolve\n"
+                        + "  - RULE-SET,my_lan,Apple,no-resolve\n"
+                        + "  - GEOSITE,google@cn,Apple\n"
+                        + "  - GEOSITE,geolocation-!cn,PROXY\n"
+                        + "  - GEOIP,custom-isp,DIRECT,no-resolve\n"
+                        + "  - GEOIP,!CN,PROXY,no-resolve\n"
+                        + "  - GEOIP,missing-tag,PROXY,no-resolve\n"
+                        + "  - GEOIP,CN,DIRECT,no-resolve\n"
+                        + "  - MATCH,PROXY\n";
+
+        RouteProfile parsed = RouteProfile.parse(clashYaml);
+        assertTrue(parsed.isClashYaml());
+        assertTrue(parsed.hasExternalAssets());
+        assertEquals("https://example.com/custom-geoip.dat", parsed.geoipUrl());
+        assertEquals("https://example.com/custom-geosite.dat", parsed.geositeUrl());
+        assertEquals(2, parsed.ruleProviders().size());
+        assertEquals("mrs", parsed.ruleProviders().get("my_ads").shoesFormat);
+        assertEquals("mihomo_yaml", parsed.ruleProviders().get("my_lan").shoesFormat);
+        assertEquals(8, parsed.ruleCount());
+
+        Map<String, RouteProfile.ResolvedProvider> resolvedProviders = new LinkedHashMap<>();
+        resolvedProviders.put(
+                "my_ads",
+                new RouteProfile.ResolvedProvider("/data/geo-cache/ads.mrs", "mrs", "domain"));
+        resolvedProviders.put(
+                "my_lan",
+                new RouteProfile.ResolvedProvider(
+                        "/data/geo-cache/lan.yaml", "mihomo_yaml", "ipcidr"));
+        RouteProfile.ExternalRules external =
+                new RouteProfile.ExternalRules(
+                        "/data/geoip-cn.srs",
+                        "/data/geo-cache/geoip.dat",
+                        ipCats,
+                        "/data/geo-cache/geosite.dat",
+                        siteCats,
+                        resolvedProviders);
+
+        JsonArray fullCfg =
+                JsonParser.parseString(
+                                parsed.apply(
+                                        base,
+                                        RouteProfile.CONFIG,
+                                        1500,
+                                        "1.1.1.1",
+                                        external,
+                                        99))
+                        .getAsJsonArray();
+        // Custom geoip.dat already includes "cn", so bundled geoip-cn.srs group is not needed.
+        assertEquals(3, fullCfg.size());
+        JsonArray fullRules = fullCfg.get(2).getAsJsonObject().getAsJsonArray("rules");
+        // 7 matching rules (missing-tag skipped cleanly) + 1 MATCH fallback
+        assertEquals(8, fullRules.size());
+
+        JsonObject adsRule = fullRules.get(0).getAsJsonObject();
+        assertEquals("block", adsRule.get("action").getAsString());
+        assertTrue(adsRule.get("no_resolve").getAsBoolean());
+        assertEquals("mrs", adsRule.getAsJsonObject("conditions").get("format").getAsString());
+
+        JsonObject lanRule = fullRules.get(1).getAsJsonObject();
+        assertEquals("DIRECT", lanRule.get("client_chain").getAsString());
+        assertEquals("mihomo_yaml", lanRule.getAsJsonObject("conditions").get("format").getAsString());
+
+        JsonObject googleCnRule = fullRules.get(2).getAsJsonObject();
+        assertEquals("DIRECT", googleCnRule.get("client_chain").getAsString());
+        assertEquals(
+                "geosite_dat",
+                googleCnRule.getAsJsonObject("conditions").get("format").getAsString());
+        assertEquals(
+                "cn",
+                googleCnRule
+                        .getAsJsonObject("conditions")
+                        .getAsJsonArray("attributes")
+                        .get(0)
+                        .getAsString());
+
+        JsonObject notCnRule = fullRules.get(5).getAsJsonObject();
+        assertTrue(notCnRule.get("no_resolve").getAsBoolean());
+        assertEquals(
+                "cn",
+                notCnRule
+                        .getAsJsonObject("conditions")
+                        .getAsJsonObject("not")
+                        .get("code")
+                        .getAsString());
+
+        // Fallback mode without downloaded external assets still compiles cleanly with geoip-cn.srs.
+        JsonArray fallbackCfg =
+                JsonParser.parseString(
+                                parsed.apply(
+                                        base,
+                                        RouteProfile.CONFIG,
+                                        1500,
+                                        "1.1.1.1",
+                                        RouteProfile.ExternalRules.cnOnly("/data/geoip-cn.srs"),
+                                        99))
+                        .getAsJsonArray();
+        assertEquals(4, fallbackCfg.size());
+        assertEquals(
+                "geoip-cn",
+                fallbackCfg.get(0).getAsJsonObject().get("rule_source_group").getAsString());
+        JsonArray fallbackRules = fallbackCfg.get(3).getAsJsonObject().getAsJsonArray("rules");
+        // Only GEOIP,!CN + GEOIP,CN + MATCH fallback remain active
+        assertEquals(3, fallbackRules.size());
+        assertEquals(
+                "geoip-cn",
+                fallbackRules
+                        .get(0)
+                        .getAsJsonObject()
+                        .getAsJsonObject("conditions")
+                        .getAsJsonObject("not")
+                        .get("rule_source_group")
+                        .getAsString());
+
+        assertEquals("One Clash Config", NodeStore.configGroupLabel("One Clash Config.yaml"));
+        assertEquals("test", NodeStore.configGroupLabel("test.YML"));
+        assertEquals("sr", NodeStore.configGroupLabel("sr.conf"));
     }
 
     @Test

@@ -89,8 +89,15 @@ final class NodeStore extends SQLiteOpenHelper {
     static String configGroupLabel(String configName) {
         if (configName == null) return "";
         String trimmed = configName.trim();
-        if (trimmed.toLowerCase(java.util.Locale.ROOT).endsWith(".conf") && trimmed.length() > 5) {
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".conf") && trimmed.length() > 5) {
             return trimmed.substring(0, trimmed.length() - 5);
+        }
+        if (lower.endsWith(".yaml") && trimmed.length() > 5) {
+            return trimmed.substring(0, trimmed.length() - 5);
+        }
+        if (lower.endsWith(".yml") && trimmed.length() > 4) {
+            return trimmed.substring(0, trimmed.length() - 4);
         }
         return trimmed;
     }

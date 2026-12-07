@@ -101,7 +101,7 @@
     <string name="config_remote_prefix">"远程 · "</string>
     <string name="config_view_desc">查看 %1$s</string>
     <string name="config_state_active">当前配置</string>
-    <string name="config_footer_note">勾选的文件用于「配置」路由模式，兼容 Shadowrocket .conf。</string>
+    <string name="config_footer_note">勾选的文件用于「配置」路由模式，兼容 Shadowrocket .conf 与 Clash YAML。</string>
     <string name="config_management">配置管理</string>
     <string name="config_add_by_url">通过 URL 添加配置</string>
     <string name="config_import_local">导入本地配置文件</string>

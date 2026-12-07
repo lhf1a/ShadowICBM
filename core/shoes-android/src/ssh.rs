@@ -264,7 +264,7 @@ impl SshTcpClientHandler {
         stream: Box<dyn AsyncStream>,
     ) -> io::Result<Arc<Handle<SshClientHandler>>> {
         let mut ssh_cfg = client::Config {
-            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_interval: None,
             keepalive_max: 3,
             inactivity_timeout: Some(Duration::from_secs(120)),
             ..Default::default()

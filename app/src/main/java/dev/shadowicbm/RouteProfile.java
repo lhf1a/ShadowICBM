@@ -17,6 +17,8 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +37,8 @@ final class RouteProfile {
     static final String CLASH_USER_AGENT = "clash-verge/v1.7.7";
 
     private static final Pattern CLASH_TOP_LEVEL =
-            Pattern.compile("(?m)^(?:rules|proxies|proxy-groups)\\s*:");
+            Pattern.compile(
+                    "(?m)^(?:rules|proxies|proxy-groups|rule-providers|proxy-providers|geox-url)\\s*:");
 
     private static final Set<String> SKIPPED_RULE_TYPES =
             Set.of(
@@ -44,7 +47,6 @@ final class RouteProfile {
                     "DOMAIN-REGEX",
                     "DOMAIN-WILDCARD",
                     "DOMAIN-SET",
-                    "GEOSITE",
                     "PROCESS-NAME",
                     "PROCESS-NAME-REGEX",
                     "PROCESS-PATH",
@@ -56,6 +58,8 @@ final class RouteProfile {
                     "SRC-IP",
                     "SRC-IP-CIDR",
                     "SRC-IP-CIDR6",
+                    "SRC-IP-ASN",
+                    "SRC-IP-SUFFIX",
                     "SRC-GEOIP",
                     "IN-PORT",
                     "IN-TYPE",
@@ -68,9 +72,13 @@ final class RouteProfile {
                     "IP-ASN",
                     "IP-SUFFIX",
                     "IP-CIDR-SET",
+                    "IP-SET",
                     "SUBNET",
                     "CELLULAR-RADIO",
-                    "RULE-SET",
+                    "PROCESS-NAME-WILDCARD",
+                    "PROCESS-PATH-WILDCARD",
+                    "REMATCH-NAME",
+                    "SUB-RULE",
                     "RULE-PROVIDER",
                     "AND",
                     "OR",
@@ -104,26 +112,118 @@ final class RouteProfile {
         }
     }
 
+    static final class RuleProvider {
+        final String name;
+        final String url;
+        final String behavior;
+        final String shoesFormat;
+        final String ext;
+
+        RuleProvider(String name, String url, String behavior, String shoesFormat, String ext) {
+            this.name = name;
+            this.url = url;
+            this.behavior = behavior;
+            this.shoesFormat = shoesFormat;
+            this.ext = ext;
+        }
+    }
+
+    static final class ResolvedProvider {
+        final String path;
+        final String shoesFormat;
+        final String behavior;
+
+        ResolvedProvider(String path, String shoesFormat, String behavior) {
+            this.path = path;
+            this.shoesFormat = shoesFormat;
+            this.behavior = behavior;
+        }
+    }
+
+    static final class ExternalRules {
+        final String geoipCnPath;
+        final String geoipDatPath;
+        final Set<String> geoipCodes;
+        final String geositeDatPath;
+        final Set<String> geositeCodes;
+        final Map<String, ResolvedProvider> providers;
+
+        ExternalRules(
+                String geoipCnPath,
+                String geoipDatPath,
+                Set<String> geoipCodes,
+                String geositeDatPath,
+                Set<String> geositeCodes,
+                Map<String, ResolvedProvider> providers) {
+            this.geoipCnPath = geoipCnPath;
+            this.geoipDatPath = geoipDatPath;
+            this.geoipCodes = geoipCodes == null ? Collections.emptySet() : geoipCodes;
+            this.geositeDatPath = geositeDatPath;
+            this.geositeCodes = geositeCodes == null ? Collections.emptySet() : geositeCodes;
+            this.providers = providers == null ? Collections.emptyMap() : providers;
+        }
+
+        static ExternalRules cnOnly(String geoipCnPath) {
+            return new ExternalRules(
+                    geoipCnPath,
+                    null,
+                    Collections.emptySet(),
+                    null,
+                    Collections.emptySet(),
+                    Collections.emptyMap());
+        }
+
+        boolean hasCustomSources() {
+            return geoipDatPath != null || geositeDatPath != null || !providers.isEmpty();
+        }
+    }
+
     private final List<Rule> rules = new ArrayList<>();
+    private final Map<String, RuleProvider> ruleProviders = new LinkedHashMap<>();
     private String fallback = "PROXY";
     private boolean hasGeoIp;
     private boolean hasExplicitRules;
+    private boolean clashYaml;
+    private String geoipUrl;
+    private String geositeUrl;
     int skipped;
 
     int ruleCount() {
         return rules.size();
     }
 
+    boolean isClashYaml() {
+        return clashYaml;
+    }
+
+    String geoipUrl() {
+        return geoipUrl;
+    }
+
+    String geositeUrl() {
+        return geositeUrl;
+    }
+
+    Map<String, RuleProvider> ruleProviders() {
+        return Collections.unmodifiableMap(ruleProviders);
+    }
+
+    boolean hasExternalAssets() {
+        return geoipUrl != null || geositeUrl != null || !ruleProviders.isEmpty();
+    }
+
     private static final class Rule {
         final String kind, value, policy;
+        final boolean noResolve;
 
-        Rule(String kind, String value, String policy) {
+        Rule(String kind, String value, String policy, boolean noResolve) {
             this.kind = kind;
             this.value = value;
             this.policy = policy;
+            this.noResolve = noResolve;
         }
 
-        JsonObject shoes(boolean[] usesGeoipCn) {
+        JsonObject shoes(boolean[] usesGeoipCn, ExternalRules external) {
             JsonObject cond = new JsonObject();
             if (kind.startsWith("IP-CIDR")) {
                 cond.add("ip_cidr", ProxyNode.array(new JsonPrimitive(value)));
@@ -132,12 +232,63 @@ final class RouteProfile {
                     JsonArray lan = new JsonArray();
                     for (String cidr : LAN_CIDRS) lan.add(cidr);
                     cond.add("ip_cidr", lan);
-                } else if (value.equals("cn")) {
-                    usesGeoipCn[0] = true;
-                    cond.addProperty("rule_source_group", "geoip-cn");
                 } else {
+                    boolean negated = value.startsWith("!");
+                    String code = negated ? value.substring(1) : value;
+                    JsonObject baseCond;
+                    if (external != null
+                            && external.geoipDatPath != null
+                            && external.geoipCodes.contains(code)
+                            && GeoAssets.isShoesDatSelector(code)) {
+                        baseCond = new JsonObject();
+                        baseCond.addProperty("path", external.geoipDatPath);
+                        baseCond.addProperty("format", "geoip_dat");
+                        baseCond.addProperty("code", code);
+                    } else if (code.equals("cn")) {
+                        usesGeoipCn[0] = true;
+                        baseCond = new JsonObject();
+                        baseCond.addProperty("rule_source_group", "geoip-cn");
+                    } else {
+                        return null;
+                    }
+                    if (negated) {
+                        cond.add("not", baseCond);
+                    } else {
+                        cond = baseCond;
+                    }
+                }
+            } else if (kind.equals("GEOSITE")) {
+                boolean negated = value.startsWith("!");
+                String rest = negated ? value.substring(1) : value;
+                String[] siteParts = rest.split("@", -1);
+                String code = siteParts[0];
+                if (!GeoAssets.isShoesDatSelector(code)) return null;
+                JsonArray attrs = new JsonArray();
+                for (int i = 1; i < siteParts.length; i++) {
+                    if (!GeoAssets.isShoesDatAttribute(siteParts[i])) return null;
+                    attrs.add(siteParts[i]);
+                }
+                if (external == null
+                        || external.geositeDatPath == null
+                        || !external.geositeCodes.contains(code)) {
                     return null;
                 }
+                JsonObject baseCond = new JsonObject();
+                baseCond.addProperty("path", external.geositeDatPath);
+                baseCond.addProperty("format", "geosite_dat");
+                baseCond.addProperty("code", code);
+                if (attrs.size() > 0) baseCond.add("attributes", attrs);
+                if (negated) {
+                    cond.add("not", baseCond);
+                } else {
+                    cond = baseCond;
+                }
+            } else if (kind.equals("RULE-SET")) {
+                ResolvedProvider rp = external == null ? null : external.providers.get(value);
+                if (rp == null) return null;
+                cond.addProperty("path", rp.path);
+                cond.addProperty("format", rp.shoesFormat);
+                if (rp.behavior != null) cond.addProperty("behavior", rp.behavior);
             } else if (kind.equals("DOMAIN")) {
                 cond.add("domain", ProxyNode.array(new JsonPrimitive(value)));
             } else if (kind.equals("DOMAIN-SUFFIX")) {
@@ -147,6 +298,7 @@ final class RouteProfile {
             }
             JsonObject rule = new JsonObject();
             rule.add("conditions", cond);
+            if (noResolve) rule.addProperty("no_resolve", true);
             if (policy.equals("REJECT")) {
                 rule.addProperty("action", "block");
             } else {
@@ -168,9 +320,12 @@ final class RouteProfile {
                 }
                 return false;
             }
+            if (kind.equals("GEOSITE") || kind.equals("RULE-SET")) {
+                return false;
+            }
             if (kind.equals("DOMAIN")) return host.equals(value);
             if (kind.equals("DOMAIN-SUFFIX")) return host.equals(value) || host.endsWith("." + value);
-            return host.contains(value);
+            return kind.equals("DOMAIN-KEYWORD") && host.contains(value);
         }
 
         private static boolean matchesCidr(String host, String cidr) {
@@ -216,10 +371,14 @@ final class RouteProfile {
     }
 
     static String suggestName(URI uri) {
-        return suggestName(uri, null);
+        return suggestName(uri, null, false);
     }
 
     static String suggestName(URI uri, String contentDisposition) {
+        return suggestName(uri, contentDisposition, false);
+    }
+
+    static String suggestName(URI uri, String contentDisposition, boolean clashYaml) {
         String base = filenameFromDisposition(contentDisposition);
         if (base == null || base.isEmpty()) {
             String rawFrag = uri.getRawFragment();
@@ -239,7 +398,7 @@ final class RouteProfile {
             }
             if (base.length() > 64) base = "";
         }
-        return sanitizeConfigName(base, uri.getHost());
+        return sanitizeConfigName(base, uri.getHost(), clashYaml);
     }
 
     private static String filenameFromDisposition(String header) {
@@ -273,13 +432,27 @@ final class RouteProfile {
         return fallback;
     }
 
-    private static String sanitizeConfigName(String raw, String fallbackHost) {
+    private static boolean hasSupportedConfigExtension(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".conf") || lower.endsWith(".yaml") || lower.endsWith(".yml");
+    }
+
+    static String normalizeCustomName(String customName, boolean clashYaml) {
+        String trimmed = customName == null ? "" : customName.trim();
+        if (trimmed.isEmpty()) return "";
+        if (!hasSupportedConfigExtension(trimmed)) {
+            trimmed = trimmed + (clashYaml ? ".yaml" : ".conf");
+        }
+        return trimmed;
+    }
+
+    private static String sanitizeConfigName(String raw, String fallbackHost, boolean clashYaml) {
         String base = raw == null ? "" : raw.trim().replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
         if (base.isEmpty() || base.equals(".") || base.equals("..")) {
             base = fallbackHost.replaceAll("[^a-zA-Z0-9._-]+", "_");
         }
-        if (!base.toLowerCase(Locale.ROOT).endsWith(".conf")) {
-            base = base + ".conf";
+        if (!hasSupportedConfigExtension(base)) {
+            base = base + (clashYaml ? ".yaml" : ".conf");
         }
         if (base.equalsIgnoreCase(DEFAULT_NAME)) {
             base = "remote-" + DEFAULT_NAME;
@@ -380,7 +553,7 @@ final class RouteProfile {
                             initial.getRawFragment() != null ? initial : clash.finalUri;
                     return new RemoteConfig(
                             initial.toString(),
-                            suggestName(nameUri, clash.disposition),
+                            suggestName(nameUri, clash.disposition, clashParsed.isClashYaml()),
                             clash.body,
                             clashParsed);
                 }
@@ -391,7 +564,7 @@ final class RouteProfile {
         URI nameUri = initial.getRawFragment() != null ? initial : primary.finalUri;
         return new RemoteConfig(
                 initial.toString(),
-                suggestName(nameUri, primary.disposition),
+                suggestName(nameUri, primary.disposition, parsed.isClashYaml()),
                 primary.body,
                 parsed);
     }
@@ -463,6 +636,13 @@ final class RouteProfile {
         return line;
     }
 
+    private static boolean hasFlag(String[] parts, String flag) {
+        for (int i = 3; i < parts.length; i++) {
+            if (parts[i].trim().equalsIgnoreCase(flag)) return true;
+        }
+        return false;
+    }
+
     private static void parseRuleEntry(
             RouteProfile p,
             String rawRule,
@@ -503,15 +683,42 @@ final class RouteProfile {
             return;
         }
 
+        boolean noResolve = hasFlag(parts, "no-resolve");
+        if (type.equals("RULE-SET")) {
+            if (parts.length >= 3) {
+                String providerKey = parts[1].trim().toLowerCase(Locale.ROOT);
+                if (p.ruleProviders.containsKey(providerKey)) {
+                    String policy = normalizePolicy(parts[2], groups);
+                    if (policy == null) {
+                        throw new IllegalArgumentException(
+                                prefix
+                                        + NodeLinks.tr(
+                                                "Unsupported policy " + parts[2].trim(),
+                                                "不支持的策略 " + parts[2].trim()));
+                    }
+                    hasRule[0] = true;
+                    p.rules.add(new Rule("RULE-SET", providerKey, policy, noResolve));
+                    return;
+                }
+            }
+            p.skipped++;
+            return;
+        }
+
         boolean cidr = type.equals("IP-CIDR") || type.equals("IP-CIDR6");
         boolean geoip = type.equals("GEOIP");
+        boolean geosite = type.equals("GEOSITE");
         boolean domain =
                 type.equals("DOMAIN")
                         || type.equals("DOMAIN-SUFFIX")
                         || type.equals("DOMAIN-KEYWORD");
-        if (!cidr && !geoip && !domain) {
+        if (!cidr && !geoip && !geosite && !domain) {
             throw new IllegalArgumentException(
                     prefix + NodeLinks.tr("Unsupported rule type " + type, "不支持的规则类型 " + type));
+        }
+        if (geosite && p.geositeUrl == null) {
+            p.skipped++;
+            return;
         }
         if (parts.length < 3) {
             throw new IllegalArgumentException(
@@ -541,14 +748,30 @@ final class RouteProfile {
                 throw new IllegalArgumentException(
                         prefix + NodeLinks.tr("Invalid CIDR address or prefix", "CIDR 地址或前缀有误"));
             }
+            if (hasFlag(parts, "src")) {
+                p.skipped++;
+                return;
+            }
         } else if (geoip) {
-            if (!value.equals("lan")
-                    && !value.equals("private")
-                    && !value.matches("[a-z]{2}")) {
+            if (!value.matches("(?=.*[a-z0-9])[a-z0-9_!.@:+-]+")) {
                 throw new IllegalArgumentException(
                         prefix + NodeLinks.tr("Invalid GEOIP region code", "GEOIP 区域代码有误"));
             }
+            if (hasFlag(parts, "src")
+                    || (!value.equals("lan")
+                            && !value.equals("private")
+                            && !value.equals("cn")
+                            && !value.equals("!cn")
+                            && p.geoipUrl == null)) {
+                p.skipped++;
+                return;
+            }
             p.hasGeoIp = true;
+        } else if (geosite) {
+            if (value.isEmpty() || value.matches(".*\\s.*")) {
+                throw new IllegalArgumentException(
+                        prefix + NodeLinks.tr("Invalid GEOSITE category", "GEOSITE 分类有误"));
+            }
         } else if (type.equals("DOMAIN-KEYWORD")) {
             if (value.isEmpty()) {
                 throw new IllegalArgumentException(
@@ -557,6 +780,8 @@ final class RouteProfile {
         } else {
             if (type.equals("DOMAIN") && value.startsWith("*.")) {
                 type = "DOMAIN-SUFFIX";
+                value = value.substring(2);
+            } else if (type.equals("DOMAIN-SUFFIX") && value.startsWith("*.")) {
                 value = value.substring(2);
             } else if (type.equals("DOMAIN-SUFFIX") && value.startsWith(".")) {
                 value = value.substring(1);
@@ -568,39 +793,138 @@ final class RouteProfile {
         }
 
         hasRule[0] = true;
-        p.rules.add(new Rule(type, value, policy));
+        p.rules.add(new Rule(type, value, policy, noResolve));
     }
 
     private static Map<String, String> collectClashGroups(Object rawGroups) {
-        Map<String, String> groups = new LinkedHashMap<>();
-        if (!(rawGroups instanceof List)) return groups;
-        for (Object item : (List<?>) rawGroups) {
-            if (!(item instanceof Map)) continue;
-            Map<?, ?> g = (Map<?, ?>) item;
-            Object nameObj = g.get("name");
-            if (nameObj == null) continue;
-            String groupName = nameObj.toString().trim().toUpperCase(Locale.ROOT);
-            if (groupName.isEmpty()) continue;
-            String mapped = "PROXY";
-            Object members = g.get("proxies");
-            if (members instanceof List && !((List<?>) members).isEmpty()) {
-                Object first = ((List<?>) members).get(0);
-                if (first != null) {
-                    String t = first.toString().trim().toUpperCase(Locale.ROOT);
-                    if (t.equals("DIRECT")) mapped = "DIRECT";
-                    else if (t.equals("REJECT") || t.startsWith("REJECT-")) mapped = "REJECT";
+        Map<String, String> firstMembers = new LinkedHashMap<>();
+        if (rawGroups instanceof List) {
+            for (Object item : (List<?>) rawGroups) {
+                if (!(item instanceof Map)) continue;
+                Map<?, ?> g = (Map<?, ?>) item;
+                Object nameObj = g.get("name");
+                if (nameObj == null) continue;
+                String groupName = nameObj.toString().trim().toUpperCase(Locale.ROOT);
+                if (groupName.isEmpty()) continue;
+                String firstMember = "PROXY";
+                Object members = g.get("proxies");
+                if (members instanceof List && !((List<?>) members).isEmpty()) {
+                    Object first = ((List<?>) members).get(0);
+                    if (first != null) {
+                        String t = first.toString().trim().toUpperCase(Locale.ROOT);
+                        if (!t.isEmpty()) firstMember = t;
+                    }
                 }
+                firstMembers.put(groupName, firstMember);
             }
-            groups.put(groupName, mapped);
         }
-        return groups;
+        Map<String, String> resolved = new LinkedHashMap<>();
+        for (String groupName : firstMembers.keySet()) {
+            resolved.put(
+                    groupName, resolveClashGroupTarget(groupName, firstMembers, new HashSet<>()));
+        }
+        return resolved;
+    }
+
+    private static String resolveClashGroupTarget(
+            String name, Map<String, String> firstMembers, Set<String> visiting) {
+        if (name.equals("DIRECT")) return "DIRECT";
+        if (name.equals("REJECT") || name.startsWith("REJECT-")) return "REJECT";
+        if (name.equals("PROXY")) return "PROXY";
+        if (!visiting.add(name)) return "PROXY";
+        String target = firstMembers.get(name);
+        if (target == null) return "PROXY";
+        return resolveClashGroupTarget(target, firstMembers, visiting);
+    }
+
+    private static String extractHttpDatUrl(Object raw) {
+        if (raw == null) return null;
+        String text = raw.toString().trim();
+        if (text.isEmpty()) return null;
+        try {
+            URI uri = configAddress(text);
+            String path = uri.getPath();
+            if (path != null) {
+                String lower = path.toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".mmdb") || lower.endsWith(".metadb")) return null;
+            }
+            return uri.toString();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static void collectGeoxUrls(RouteProfile p, Object rawGeox) {
+        if (!(rawGeox instanceof Map)) return;
+        Map<?, ?> geox = (Map<?, ?>) rawGeox;
+        p.geoipUrl = extractHttpDatUrl(geox.get("geoip"));
+        p.geositeUrl = extractHttpDatUrl(geox.get("geosite"));
+    }
+
+    private static void collectRuleProviders(RouteProfile p, Object rawProviders) {
+        if (!(rawProviders instanceof Map)) return;
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) rawProviders).entrySet()) {
+            if (entry.getKey() == null || !(entry.getValue() instanceof Map)) continue;
+            String name = entry.getKey().toString().trim();
+            if (name.isEmpty()) continue;
+            Map<?, ?> spec = (Map<?, ?>) entry.getValue();
+            Object typeObj = spec.get("type");
+            if (typeObj != null && !typeObj.toString().trim().equalsIgnoreCase("http")) continue;
+            Object urlObj = spec.get("url");
+            if (urlObj == null) continue;
+            URI uri;
+            try {
+                uri = configAddress(urlObj.toString());
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            String behavior =
+                    spec.get("behavior") == null
+                            ? "classical"
+                            : spec.get("behavior").toString().trim().toLowerCase(Locale.ROOT);
+            if (!behavior.equals("domain")
+                    && !behavior.equals("ipcidr")
+                    && !behavior.equals("classical")) {
+                continue;
+            }
+            String format =
+                    spec.get("format") == null
+                            ? ""
+                            : spec.get("format").toString().trim().toLowerCase(Locale.ROOT);
+            if (format.isEmpty()) {
+                String hint =
+                        spec.get("path") != null ? spec.get("path").toString() : uri.getPath();
+                String lower = hint == null ? "" : hint.trim().toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".mrs")) format = "mrs";
+                else if (lower.endsWith(".txt") || lower.endsWith(".list")) format = "text";
+                else format = "yaml";
+            }
+            String shoesFormat;
+            String ext;
+            if (format.equals("mrs")) {
+                if (behavior.equals("classical")) continue;
+                shoesFormat = "mrs";
+                ext = ".mrs";
+            } else if (format.equals("text")) {
+                shoesFormat = "mihomo_text";
+                ext = ".txt";
+            } else if (format.equals("yaml")) {
+                shoesFormat = "mihomo_yaml";
+                ext = ".yaml";
+            } else {
+                continue;
+            }
+            p.ruleProviders.put(
+                    name.toLowerCase(Locale.ROOT),
+                    new RuleProvider(name, uri.toString(), behavior, shoesFormat, ext));
+        }
     }
 
     private static RouteProfile tryParseClashYaml(String cleaned) {
         if (!CLASH_TOP_LEVEL.matcher(cleaned).find()) return null;
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(true);
-        options.setMaxAliasesForCollections(64);
+        options.setMaxAliasesForCollections(512);
         options.setCodePointLimit(MAX_BYTES);
         Object rootObj;
         try {
@@ -615,6 +939,9 @@ final class RouteProfile {
         if (!(rulesObj instanceof List) && !(proxiesObj instanceof List)) return null;
 
         RouteProfile p = new RouteProfile();
+        p.clashYaml = true;
+        collectGeoxUrls(p, root.get("geox-url"));
+        collectRuleProviders(p, root.get("rule-providers"));
         Map<String, String> groups = collectClashGroups(root.get("proxy-groups"));
         if (rulesObj instanceof List) {
             boolean[] hasRule = {false};
@@ -706,7 +1033,7 @@ final class RouteProfile {
 
     private static boolean numeric(String input) {
         return input.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}")
-                || (input.contains(":") && input.matches("[a-fA-F0-9:]+"));
+                || (input.contains(":") && input.matches("[a-fA-F0-9:.]+"));
     }
 
     private Rule match(String host) {
@@ -734,6 +1061,17 @@ final class RouteProfile {
     String policyFor(String host, String mode) {
         Rule rule = mode.equals(CONFIG) ? match(host) : null;
         return rule == null ? firstOutbound(mode) : rule.policy;
+    }
+
+    boolean hasNonDirectCidrOverlap(String cidr) {
+        for (Rule rule : rules) {
+            if (rule.kind.startsWith("IP-CIDR")
+                    && !"DIRECT".equals(rule.policy)
+                    && TunnelService.cidrOverlaps(cidr, rule.value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String formatDnsUrl(String dnsServer) {
@@ -775,6 +1113,16 @@ final class RouteProfile {
             String dnsServer,
             String geoipCnPath,
             int deviceFd) {
+        return apply(base, mode, mtu, dnsServer, ExternalRules.cnOnly(geoipCnPath), deviceFd);
+    }
+
+    String apply(
+            String base,
+            String mode,
+            int mtu,
+            String dnsServer,
+            ExternalRules external,
+            int deviceFd) {
         JsonArray root = JsonParser.parseString(base).getAsJsonArray();
         JsonObject tun = null;
         for (int i = 0; i < root.size(); i++) {
@@ -799,7 +1147,7 @@ final class RouteProfile {
         } else {
             tun.addProperty("sniff", !rules.isEmpty());
             for (Rule r : rules) {
-                JsonObject compiled = r.shoes(usesGeoipCn);
+                JsonObject compiled = r.shoes(usesGeoipCn, external);
                 if (compiled != null) outRules.add(compiled);
             }
             outRules.add(fallbackRule(fallback));
@@ -807,8 +1155,9 @@ final class RouteProfile {
         tun.add("rules", outRules);
 
         if (usesGeoipCn[0]) {
+            String rawCnPath = external == null ? null : external.geoipCnPath;
             String cnPath =
-                    (geoipCnPath == null || geoipCnPath.isEmpty()) ? "geoip-cn.srs" : geoipCnPath;
+                    (rawCnPath == null || rawCnPath.isEmpty()) ? "geoip-cn.srs" : rawCnPath;
             JsonObject rsGroup = new JsonObject();
             rsGroup.addProperty("rule_source_group", "geoip-cn");
             rsGroup.add("rules", ProxyNode.array(new JsonPrimitive(cnPath)));

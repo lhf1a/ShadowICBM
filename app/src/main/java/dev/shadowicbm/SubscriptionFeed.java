@@ -202,7 +202,7 @@ final class SubscriptionFeed {
                 || text.startsWith("{")) {
             LoaderOptions options = new LoaderOptions();
             options.setAllowDuplicateKeys(true);
-            options.setMaxAliasesForCollections(64);
+            options.setMaxAliasesForCollections(512);
             options.setCodePointLimit(RouteProfile.MAX_BYTES);
             Object root;
             try {

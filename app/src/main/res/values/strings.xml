@@ -103,7 +103,7 @@
     <string name="config_remote_prefix">"Remote · "</string>
     <string name="config_view_desc">View %1$s</string>
     <string name="config_state_active">Active config</string>
-    <string name="config_footer_note">The selected file is used in Config routing mode. Compatible with Shadowrocket .conf.</string>
+    <string name="config_footer_note">The selected file is used in Config routing mode. Compatible with Shadowrocket .conf and Clash YAML.</string>
     <string name="config_management">Configuration</string>
     <string name="config_add_by_url">Add config from URL</string>
     <string name="config_import_local">Import local config file</string>

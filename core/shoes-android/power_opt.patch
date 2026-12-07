@@ -1,0 +1,239 @@
+diff --git a/src/ip_stack/mod.rs b/src/ip_stack/mod.rs
+index 73622cb..cdaf986 100644
+--- a/src/ip_stack/mod.rs
++++ b/src/ip_stack/mod.rs
+@@ -58,6 +58,7 @@ pub(crate) fn tcp_socket(buffer_size: usize) -> TcpSocket<'static> {
+     );
+     // Matches netstack-smoltcp's congestion and keepalive settings.
+     socket.set_congestion_control(CongestionControl::Cubic);
++    #[cfg(not(target_os = "android"))]
+     socket.set_keep_alive(Some(SmolDuration::from_secs(28)));
+     socket.set_timeout(Some(TCP_PEER_SILENCE_TIMEOUT));
+     socket.set_nagle_enabled(false);
+diff --git a/src/quic_client/tuic.rs b/src/quic_client/tuic.rs
+index b2bfd81..121f36b 100644
+--- a/src/quic_client/tuic.rs
++++ b/src/quic_client/tuic.rs
+@@ -122,12 +122,50 @@ pub(super) async fn heartbeat(connection: quinn::Connection, seconds: u64) {
+     let mut tick = tokio::time::interval(Duration::from_secs(seconds));
+     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+     tick.tick().await;
++    #[cfg(target_os = "android")]
++    let mut last_activity = tokio::time::Instant::now();
++    #[cfg(target_os = "android")]
++    let mut heartbeats_sent: u64 = 0;
++    #[cfg(target_os = "android")]
++    let mut prev_stats = {
++        let stats = connection.stats();
++        (
++            stats.frame_tx.stream,
++            stats.frame_rx.stream,
++            stats.frame_rx.datagram,
++            stats.frame_tx.datagram,
++        )
++    };
+     loop {
+         tokio::select! {
+             _ = connection.closed() => return,
+-            _ = tick.tick() => if connection.send_datagram(Bytes::from_static(&[5, 4])).is_err() {
+-                connection.close(0u32.into(), b"heartbeat failed");
+-                return;
++            _ = tick.tick() => {
++                #[cfg(target_os = "android")]
++                {
++                    let stats = connection.stats();
++                    let non_hb_tx_dgram = stats.frame_tx.datagram.saturating_sub(heartbeats_sent);
++                    if stats.frame_tx.stream > prev_stats.0
++                        || stats.frame_rx.stream > prev_stats.1
++                        || stats.frame_rx.datagram > prev_stats.2
++                        || non_hb_tx_dgram > prev_stats.3
++                    {
++                        prev_stats = (
++                            stats.frame_tx.stream.max(prev_stats.0),
++                            stats.frame_rx.stream.max(prev_stats.1),
++                            stats.frame_rx.datagram.max(prev_stats.2),
++                            non_hb_tx_dgram.max(prev_stats.3),
++                        );
++                        last_activity = tokio::time::Instant::now();
++                    } else if last_activity.elapsed() >= Duration::from_secs(45) {
++                        connection.close(0u32.into(), b"idle");
++                        return;
++                    }
++                    heartbeats_sent += 1;
++                }
++                if connection.send_datagram(Bytes::from_static(&[5, 4])).is_err() {
++                    connection.close(0u32.into(), b"heartbeat failed");
++                    return;
++                }
+             },
+         }
+     }
+diff --git a/src/resources.rs b/src/resources.rs
+index 28f033f..3a1db90 100644
+--- a/src/resources.rs
++++ b/src/resources.rs
+@@ -339,10 +339,13 @@ pub fn snapshot() -> ResourceSnapshot {
+     }
+ }
+ 
+-pub(crate) struct ResourceReporter(tokio::task::AbortHandle);
++pub(crate) struct ResourceReporter(Option<tokio::task::AbortHandle>);
+ 
+ impl ResourceReporter {
+     pub fn start() -> Self {
++        if !log::log_enabled!(log::Level::Info) {
++            return Self(None);
++        }
+         log::info!("Process resource limits: {:?}", limits());
+         let task = tokio::spawn(async {
+             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+@@ -353,13 +356,15 @@ impl ResourceReporter {
+                 log::info!("Resource usage: {}", snapshot());
+             }
+         });
+-        Self(task.abort_handle())
++        Self(Some(task.abort_handle()))
+     }
+ }
+ 
+ impl Drop for ResourceReporter {
+     fn drop(&mut self) {
+-        self.0.abort();
++        if let Some(handle) = &self.0 {
++            handle.abort();
++        }
+     }
+ }
+ 
+diff --git a/src/tcp/socket_connector_impl.rs b/src/tcp/socket_connector_impl.rs
+index ad908a5..84ddf6d 100644
+--- a/src/tcp/socket_connector_impl.rs
++++ b/src/tcp/socket_connector_impl.rs
+@@ -348,6 +348,13 @@ impl SocketConnectorImpl {
+                 } else {
+                     0
+                 };
++                #[cfg(target_os = "android")]
++                transport_config
++                    .max_concurrent_bidi_streams(0_u32.into())
++                    .max_concurrent_uni_streams(max_uni_streams.into())
++                    .keep_alive_interval(None)
++                    .max_idle_timeout(Some(std::time::Duration::from_secs(45).try_into().unwrap()));
++                #[cfg(not(target_os = "android"))]
+                 transport_config
+                     .max_concurrent_bidi_streams(0_u32.into())
+                     .max_concurrent_uni_streams(max_uni_streams.into())
+@@ -530,11 +537,17 @@ impl SocketConnector for SocketConnectorImpl {
+                     Ok(socket.connect(address))
+                 })
+                 .await?;
+-                if let Err(e) = set_tcp_keepalive(
+-                    &stream,
++                #[cfg(target_os = "android")]
++                let (keepalive_idle, keepalive_interval) = (
++                    std::time::Duration::from_secs(600),
++                    std::time::Duration::from_secs(60),
++                );
++                #[cfg(not(target_os = "android"))]
++                let (keepalive_idle, keepalive_interval) = (
+                     std::time::Duration::from_secs(120),
+                     std::time::Duration::from_secs(30),
+-                ) {
++                );
++                if let Err(e) = set_tcp_keepalive(&stream, keepalive_idle, keepalive_interval) {
+                     error!("Failed to set TCP keepalive: {e}");
+                 }
+                 if *no_delay && let Err(e) = stream.set_nodelay(true) {
+diff --git a/src/tun/udp_manager.rs b/src/tun/udp_manager.rs
+index 97bb1c4..55180bb 100644
+--- a/src/tun/udp_manager.rs
++++ b/src/tun/udp_manager.rs
+@@ -44,6 +44,9 @@ const RESPONSE_CHANNEL_SIZE: usize = 32;
+ /// Per-destination connection timeout (self-enforced by destination tasks)
+ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
+ 
++/// Shorter idle timeout for DNS (UDP/53) destination tasks
++const DNS_CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
++
+ /// Maximum time to wait for a single write to complete before treating
+ /// the connection as dead. Bounds orphan lifetime if the underlying
+ /// stream stalls (e.g. unresponsive remote, full TCP send buffer).
+@@ -154,6 +157,7 @@ impl TunUdpManager {
+         debug!("[TunUdpManager] Starting");
+ 
+         let mut cleanup_interval = interval(Duration::from_secs(30));
++        cleanup_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+ 
+         loop {
+             tokio::select! {
+@@ -194,7 +198,7 @@ impl TunUdpManager {
+                 }
+ 
+                 // Periodic cleanup
+-                _ = cleanup_interval.tick() => {
++                _ = cleanup_interval.tick(), if !self.sessions.is_empty() => {
+                     self.cleanup_sessions();
+                 }
+             }
+@@ -338,6 +342,7 @@ async fn session_task(
+ 
+     let mut destinations: HashMap<NetLocation, DestinationEntry> = HashMap::new();
+     let mut cleanup_interval = interval(Duration::from_secs(30));
++    cleanup_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+ 
+     loop {
+         tokio::select! {
+@@ -430,7 +435,7 @@ async fn session_task(
+             }
+ 
+             // Remove entries whose tasks have exited (timeout, error, etc.)
+-            _ = cleanup_interval.tick() => {
++            _ = cleanup_interval.tick(), if !destinations.is_empty() => {
+                 destinations.retain(|dest, entry| {
+                     let alive = !entry.handle.is_finished();
+                     if !alive {
+@@ -441,6 +446,9 @@ async fn session_task(
+                     }
+                     alive
+                 });
++                if destinations.is_empty() {
++                    break;
++                }
+             }
+         }
+     }
+@@ -463,8 +471,14 @@ async fn destination_task(
+     response_tx: mpsc::Sender<UdpMessage>,
+     _permit: BudgetPermit,
+ ) {
+-    let mut read_buf = vec![0u8; 65535];
+-    let sleep = tokio::time::sleep(CONNECTION_TIMEOUT);
++    let is_dns = source_addr.port() == 53;
++    let idle_timeout = if is_dns {
++        DNS_CONNECTION_TIMEOUT
++    } else {
++        CONNECTION_TIMEOUT
++    };
++    let mut read_buf = vec![0u8; if is_dns { 4096 } else { 65535 }];
++    let sleep = tokio::time::sleep(idle_timeout);
+     tokio::pin!(sleep);
+     let write_timeout = tokio::time::sleep(WRITE_TIMEOUT);
+     tokio::pin!(write_timeout);
+@@ -517,7 +531,7 @@ async fn destination_task(
+                 if len == 0 && stream.read_message_eof_on_empty() {
+                     break;
+                 }
+-                sleep.as_mut().reset(Instant::now() + CONNECTION_TIMEOUT);
++                sleep.as_mut().reset(Instant::now() + idle_timeout);
+ 
+                 debug!(
+                     "[TunUdpSession {}] Response from {}: {} bytes",
+@@ -545,7 +559,7 @@ async fn destination_task(
+                 break;
+             }
+             Action::Write(Some(packet)) => {
+-                sleep.as_mut().reset(Instant::now() + CONNECTION_TIMEOUT);
++                sleep.as_mut().reset(Instant::now() + idle_timeout);
+                 write_timeout.as_mut().reset(Instant::now() + WRITE_TIMEOUT);
+                 pending = Some(packet);
+                 flushing = false;

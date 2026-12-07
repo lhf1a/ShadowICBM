@@ -6,8 +6,10 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.IpPrefix;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
@@ -32,7 +34,9 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -48,6 +52,21 @@ public final class TunnelService extends VpnService {
     static final String PROBE = "https://www.gstatic.com/generate_204";
     private static final String CHANNEL = "vpn";
     private static final int NOTIFICATION = 1;
+    static final String[] ALWAYS_EXCLUDED_CIDRS = {
+        "169.254.0.0/16",
+        "224.0.0.0/4",
+        "255.255.255.255/32",
+        "fe80::/10",
+        "ff00::/8"
+    };
+    static final String[] PRIVATE_LAN_CIDRS = {
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "fc00::/7"
+    };
+    private static final long DNS_RELOAD_DEBOUNCE_MS = 600L;
     private static final ExecutorService CORE = Executors.newSingleThreadExecutor();
     private static final ExecutorService PROBES = Executors.newFixedThreadPool(2);
     private static final ExecutorService EVENTS = Executors.newSingleThreadExecutor();
@@ -70,7 +89,11 @@ public final class TunnelService extends VpnService {
     private volatile String probePolicy;
     private int mtu;
     private String[] dns;
+    private volatile Network underlyingNetwork;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private Runnable pendingDnsReload;
     // Accessed exclusively on CORE, including teardown after service destruction.
+    private RouteProfile.ExternalRules activeExternal;
     private long shoesHandle;
     private ParcelFileDescriptor tunnel;
 
@@ -167,6 +190,7 @@ public final class TunnelService extends VpnService {
         }
 
         activeNodeKey = requestedKey;
+        unregisterNetworkCallback();
         long attempt = ++generation;
         String label = nodeName.isEmpty() ? getString(R.string.tunnel_new_node) : nodeName;
         publish(
@@ -239,45 +263,153 @@ public final class TunnelService extends VpnService {
         }
     }
 
+    private static final class ParsedCidr {
+        final byte[] address;
+        final int prefix;
+
+        ParsedCidr(byte[] address, int prefix) {
+            this.address = address;
+            this.prefix = prefix;
+        }
+    }
+
+    private static String stripBrackets(String ip) {
+        if (ip == null) return "";
+        String trimmed = ip.trim();
+        if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length() > 2) {
+            return trimmed.substring(1, trimmed.length() - 1).trim();
+        }
+        return trimmed;
+    }
+
+    private static boolean isIpLiteral(String text) {
+        if (text == null || text.isEmpty()) return false;
+        return text.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}")
+                || (text.contains(":") && text.matches("[a-fA-F0-9:.]+"));
+    }
+
+    private static ParsedCidr parseCidr(String cidr) {
+        if (cidr == null) return null;
+        int slash = cidr.indexOf('/');
+        if (slash <= 0 || slash >= cidr.length() - 1 || cidr.indexOf('/', slash + 1) >= 0) {
+            return null;
+        }
+        String base = stripBrackets(cidr.substring(0, slash));
+        if (!isIpLiteral(base)) return null;
+        try {
+            byte[] addr = InetAddress.getByName(base).getAddress();
+            int prefix = Integer.parseInt(cidr.substring(slash + 1).trim());
+            if (prefix < 0 || prefix > addr.length * 8) return null;
+            return new ParsedCidr(addr, prefix);
+        } catch (UnknownHostException | NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static boolean prefixesMatch(byte[] a, byte[] b, int prefixBits) {
+        if (a.length != b.length) return false;
+        int remaining = prefixBits;
+        for (int i = 0; remaining > 0; i++, remaining -= 8) {
+            int bits = Math.min(remaining, 8);
+            int mask = (0xff << (8 - bits)) & 0xff;
+            if ((a[i] & mask) != (b[i] & mask)) return false;
+        }
+        return true;
+    }
+
+    static boolean cidrContainsIp(String cidr, String ip) {
+        ParsedCidr parsed = parseCidr(cidr);
+        String bare = stripBrackets(ip);
+        if (parsed == null || !isIpLiteral(bare)) return false;
+        try {
+            byte[] target = InetAddress.getByName(bare).getAddress();
+            return prefixesMatch(parsed.address, target, parsed.prefix);
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    static boolean cidrOverlaps(String cidrA, String cidrB) {
+        ParsedCidr a = parseCidr(cidrA);
+        ParsedCidr b = parseCidr(cidrB);
+        if (a == null || b == null) return false;
+        return prefixesMatch(a.address, b.address, Math.min(a.prefix, b.prefix));
+    }
+
+    static List<String> excludedLanCidrs(
+            String mode, RouteProfile profile, String[] configuredDns) {
+        List<String> candidates =
+                new ArrayList<>(ALWAYS_EXCLUDED_CIDRS.length + PRIVATE_LAN_CIDRS.length);
+        for (String cidr : ALWAYS_EXCLUDED_CIDRS) {
+            candidates.add(cidr);
+        }
+        if (!RouteProfile.PROXY.equals(mode)) {
+            boolean checkOverlap = RouteProfile.CONFIG.equals(mode) && profile != null;
+            for (String cidr : PRIVATE_LAN_CIDRS) {
+                if (checkOverlap && profile.hasNonDirectCidrOverlap(cidr)) continue;
+                candidates.add(cidr);
+            }
+        }
+        if (configuredDns == null || configuredDns.length == 0) {
+            return candidates;
+        }
+        List<String> result = new ArrayList<>(candidates.size());
+        for (String cidr : candidates) {
+            boolean containsDns = false;
+            for (String server : configuredDns) {
+                if (server == null) continue;
+                String trimmed = server.trim();
+                if (!trimmed.isEmpty() && cidrContainsIp(cidr, trimmed)) {
+                    containsDns = true;
+                    break;
+                }
+            }
+            if (!containsDns) result.add(cidr);
+        }
+        return result;
+    }
+
+    private static Network findUnderlyingNetwork(ConnectivityManager cm) {
+        if (cm == null) return null;
+        Network active = cm.getActiveNetwork();
+        if (active != null) {
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps != null
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                return active;
+            }
+        }
+        for (Network net : cm.getAllNetworks()) {
+            NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+            if (caps != null
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                return net;
+            }
+        }
+        return null;
+    }
+
+    private static String extractDnsFromLinkProperties(LinkProperties props) {
+        if (props == null) return null;
+        String fallbackIp = null;
+        for (InetAddress addr : props.getDnsServers()) {
+            String host = addr.getHostAddress();
+            if (host == null || host.isEmpty()) continue;
+            if (addr instanceof Inet4Address) return host;
+            if (fallbackIp == null) fallbackIp = host;
+        }
+        return fallbackIp;
+    }
+
     private static String resolveLocalDns(android.content.Context context, String[] configuredDns) {
         try {
             ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
-            if (cm != null) {
-                Network target = null;
-                Network active = cm.getActiveNetwork();
-                if (active != null) {
-                    android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                    if (caps != null
-                            && caps.hasCapability(
-                                    android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-                        target = active;
-                    }
-                }
-                if (target == null) {
-                    for (Network net : cm.getAllNetworks()) {
-                        android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                        if (caps != null
-                                && caps.hasCapability(
-                                        android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                                && caps.hasCapability(
-                                        android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-                            target = net;
-                            break;
-                        }
-                    }
-                }
-                LinkProperties props = target == null ? null : cm.getLinkProperties(target);
-                if (props != null) {
-                    String fallbackIp = null;
-                    for (InetAddress addr : props.getDnsServers()) {
-                        String host = addr.getHostAddress();
-                        if (host == null || host.isEmpty()) continue;
-                        if (addr instanceof Inet4Address) return host;
-                        if (fallbackIp == null) fallbackIp = host;
-                    }
-                    if (fallbackIp != null) return fallbackIp;
-                }
-            }
+            Network target = findUnderlyingNetwork(cm);
+            LinkProperties props = (cm == null || target == null) ? null : cm.getLinkProperties(target);
+            String detected = extractDnsFromLinkProperties(props);
+            if (detected != null) return detected;
         } catch (RuntimeException ignored) {
         }
         if (configuredDns != null && configuredDns.length > 0 && !configuredDns[0].trim().isEmpty()) {
@@ -409,26 +541,192 @@ public final class TunnelService extends VpnService {
         if (attempt != generation) return;
         try {
             initCore(getApplicationContext());
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            Network underlying = findUnderlyingNetwork(cm);
             Builder builder = new Builder().setSession(node.name).setConfigureIntent(openApp())
                     .setMtu(mtu).addAddress("10.86.0.1", 32).addAddress("fd86:7368::1", 128)
                     .addRoute("0.0.0.0", 0).addRoute("::", 0)
                     .addDisallowedApplication(getPackageName()).setMetered(false);
+            if (underlying != null) {
+                builder.setUnderlyingNetworks(new Network[]{underlying});
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                for (String cidr : excludedLanCidrs(activeMode, activeProfile, dns)) {
+                    String[] parts = cidr.split("/", 2);
+                    if (parts.length != 2) continue;
+                    try {
+                        builder.excludeRoute(
+                                new IpPrefix(
+                                        InetAddress.getByName(parts[0]),
+                                        Integer.parseInt(parts[1])));
+                    } catch (IllegalArgumentException | UnknownHostException ignored) {
+                    }
+                }
+            }
             for (String server : dns) builder.addDnsServer(server);
             tunnel = builder.establish();
             if (tunnel == null) throw new SecurityException("VPN permission revoked");
-            String finalConfig =
+            RouteProfile.ExternalRules external =
+                    GeoAssets.resolve(getApplicationContext(), activeProfile, geoipCnPath);
+            long handle = startShoesTun(node, resolverDns, external);
+            if (handle <= 0) throw new IOException("shoes failed to start TUN");
+            shoesHandle = handle;
+            activeExternal = external;
+            event("DNS", getString(R.string.tunnel_log_dns, String.join(" / ", dns)));
+            final Network initialUnderlying = underlying;
+            main.post(() -> {
+                if (attempt == generation) {
+                    registerNetworkCallback(attempt, initialUnderlying);
+                    checkExit(attempt, node, true);
+                }
+            });
+        } catch (Exception | LinkageError error) {
+            closeCore();
+            fail(attempt, diagnostic(error, false));
+        }
+    }
+
+    private long startShoesTun(
+            ProxyNode node, String dnsServer, RouteProfile.ExternalRules external) {
+        String finalConfig =
+                activeProfile.apply(
+                        node.config(),
+                        activeMode,
+                        mtu,
+                        dnsServer,
+                        external,
+                        tunnel.getFd());
+        long handle = ShoesNative.start(finalConfig, new VpnProtector(this));
+        if (handle <= 0 && external.hasCustomSources()) {
+            String fallbackConfig =
                     activeProfile.apply(
                             node.config(),
                             activeMode,
                             mtu,
-                            resolverDns,
-                            geoipCnPath,
+                            dnsServer,
+                            RouteProfile.ExternalRules.cnOnly(geoipCnPath),
                             tunnel.getFd());
-            long handle = ShoesNative.start(finalConfig, new VpnProtector(this));
-            if (handle <= 0) throw new IOException("shoes failed to start TUN");
+            handle = ShoesNative.start(fallbackConfig, new VpnProtector(this));
+        }
+        return handle;
+    }
+
+    private void registerNetworkCallback(long attempt, Network initialUnderlying) {
+        unregisterNetworkCallback();
+        underlyingNetwork = initialUnderlying;
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return;
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            private void handleUnderlyingChange(Network network, LinkProperties lp) {
+                if (attempt != generation || network == null) return;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    return;
+                }
+                if (!network.equals(underlyingNetwork)) {
+                    underlyingNetwork = network;
+                    try {
+                        setUnderlyingNetworks(new Network[]{network});
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                LinkProperties props = lp != null ? lp : cm.getLinkProperties(network);
+                String nextDns = extractDnsFromLinkProperties(props);
+                if (nextDns != null && !nextDns.equals(resolverDns)) {
+                    main.post(() -> {
+                        if (attempt != generation) return;
+                        if (pendingDnsReload != null) {
+                            main.removeCallbacks(pendingDnsReload);
+                        }
+                        pendingDnsReload = () -> {
+                            pendingDnsReload = null;
+                            if (attempt == generation
+                                    && (phase == Phase.CONNECTED
+                                            || phase == Phase.UNVERIFIED
+                                            || phase == Phase.CHECKING)) {
+                                CORE.execute(() -> reloadCoreForDns(attempt, nextDns));
+                            }
+                        };
+                        main.postDelayed(pendingDnsReload, DNS_RELOAD_DEBOUNCE_MS);
+                    });
+                }
+            }
+
+            @Override
+            public void onAvailable(Network network) {
+                handleUnderlyingChange(network, null);
+            }
+
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                handleUnderlyingChange(network, linkProperties);
+            }
+
+            @Override
+            public void onLost(Network network) {
+                if (attempt != generation) return;
+                if (network != null && network.equals(underlyingNetwork)) {
+                    underlyingNetwork = null;
+                    try {
+                        setUnderlyingNetworks(null);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(callback);
+            networkCallback = callback;
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        if (pendingDnsReload != null) {
+            main.removeCallbacks(pendingDnsReload);
+            pendingDnsReload = null;
+        }
+        if (networkCallback != null) {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            if (cm != null) {
+                try {
+                    cm.unregisterNetworkCallback(networkCallback);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            networkCallback = null;
+        }
+        underlyingNetwork = null;
+    }
+
+    private void reloadCoreForDns(long attempt, String nextDns) {
+        if (attempt != generation
+                || tunnel == null
+                || activeNode == null
+                || activeProfile == null
+                || nextDns.equals(resolverDns)) {
+            return;
+        }
+        if (shoesHandle > 0) {
+            try {
+                ShoesNative.stop(shoesHandle);
+            } catch (Exception ignored) {
+            }
+            shoesHandle = 0;
+        }
+        RouteProfile.ExternalRules external =
+                activeExternal != null
+                        ? activeExternal
+                        : RouteProfile.ExternalRules.cnOnly(geoipCnPath);
+        try {
+            long handle = startShoesTun(activeNode, nextDns, external);
+            if (handle <= 0) {
+                closeCore();
+                fail(attempt, diagnostic(new IOException("shoes failed to reload TUN"), false));
+                return;
+            }
             shoesHandle = handle;
-            event("DNS", getString(R.string.tunnel_log_dns, String.join(" / ", dns)));
-            main.post(() -> { if (attempt == generation) checkExit(attempt, node, true); });
+            resolverDns = nextDns;
         } catch (Exception | LinkageError error) {
             closeCore();
             fail(attempt, diagnostic(error, false));
@@ -514,6 +812,7 @@ public final class TunnelService extends VpnService {
     private void stopConnection(String error) {
         if (finishing) return;
         finishing = true;
+        unregisterNetworkCallback();
         activeNode = null;
         activeNodeKey = null;
         event("代理", error == null ? getString(R.string.tunnel_log_disconnected) : error);
@@ -532,6 +831,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void closeCore() {
+        activeExternal = null;
         if (shoesHandle > 0) {
             try { ShoesNative.stop(shoesHandle); } catch (Exception ignored) { /* Always release the app-owned FD. */ }
             shoesHandle = 0;
@@ -548,6 +848,7 @@ public final class TunnelService extends VpnService {
 
     @Override public void onDestroy() {
         generation++;
+        unregisterNetworkCallback();
         activeNodeKey = null;
         CORE.execute(this::closeCore);
         if (busy()) publish(Phase.IDLE, "");
