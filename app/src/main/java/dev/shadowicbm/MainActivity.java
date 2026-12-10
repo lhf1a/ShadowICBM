@@ -892,6 +892,11 @@ public final class MainActivity extends AppScreen {
                                     || inner.regionMatches(true, 0, "https%3A", 0, 8))
                             ? NodeLinks.decode(inner)
                             : inner;
+        } else if (candidate.regionMatches(true, 0, "clash://install-config", 0, 22)) {
+            String qUrl = Uri.parse(candidate).getQueryParameter("url");
+            if (qUrl != null && !qUrl.trim().isEmpty()) {
+                candidate = qUrl.trim();
+            }
         }
         final String text = candidate;
         if (text.isEmpty()) return;
@@ -903,13 +908,16 @@ public final class MainActivity extends AppScreen {
         }
         try {
             RouteProfile parsed = RouteProfile.parse(text);
-            String name = "scanned.conf";
+            String name = parsed.isClashYaml() ? "scanned.yaml" : "scanned.conf";
             Runnable save = () -> {
                 if (!canChangeTunnel()) return;
                 try {
                     store.importConfig(name, text);
                     int nodeCount = syncConfigNodes(name, text, "");
                     store.preferences.edit().putString("config", name).apply();
+                    if (parsed.hasExternalAssets()) {
+                        io.execute(() -> GeoAssets.sync(getApplicationContext(), parsed, false));
+                    }
                     toast(getString(R.string.config_enabled, name, configImportSummary(parsed, nodeCount)));
                     render();
                 } catch (RuntimeException e) {
@@ -976,15 +984,10 @@ public final class MainActivity extends AppScreen {
                         urlBox.setError(e.getMessage());
                         return;
                     }
-                    if (!customName.isEmpty()) {
-                        String normalized =
-                                customName.toLowerCase(java.util.Locale.ROOT).endsWith(".conf")
-                                        ? customName
-                                        : customName + ".conf";
-                        if (normalized.equalsIgnoreCase(RouteProfile.DEFAULT_NAME)) {
-                            nameBox.setError(getString(R.string.config_reserved_name_error));
-                            return;
-                        }
+                    if (!customName.isEmpty()
+                            && customName.equalsIgnoreCase(RouteProfile.DEFAULT_NAME)) {
+                        nameBox.setError(getString(R.string.config_reserved_name_error));
+                        return;
                     }
                     download.setEnabled(false);
                     download.setText(R.string.downloading);
@@ -997,10 +1000,13 @@ public final class MainActivity extends AppScreen {
                                     String finalName =
                                             customName.isEmpty()
                                                     ? remote.name
-                                                    : customName.toLowerCase(java.util.Locale.ROOT)
-                                                                    .endsWith(".conf")
-                                                            ? customName
-                                                            : customName + ".conf";
+                                                    : RouteProfile.normalizeCustomName(
+                                                            customName,
+                                                            remote.profile.isClashYaml());
+                                    if (finalName.equalsIgnoreCase(RouteProfile.DEFAULT_NAME)) {
+                                        throw new IllegalArgumentException(
+                                                getString(R.string.config_reserved_name_error));
+                                    }
                                     runOnUiThread(
                                             () -> {
                                                 if (isDestroyed() || isFinishing()) return;
@@ -1023,6 +1029,14 @@ public final class MainActivity extends AppScreen {
                                                                         .edit()
                                                                         .putString("config", finalName)
                                                                         .apply();
+                                                                if (remote.profile.hasExternalAssets()) {
+                                                                    io.execute(
+                                                                            () ->
+                                                                                    GeoAssets.sync(
+                                                                                            getApplicationContext(),
+                                                                                            remote.profile,
+                                                                                            false));
+                                                                }
                                                                 toast(
                                                                         getString(
                                                                                 R.string.config_enabled,
@@ -1086,6 +1100,14 @@ public final class MainActivity extends AppScreen {
                                         store.importConfig(file.name, remote.body, file.url);
                                         int nodeCount =
                                                 syncConfigNodes(file.name, remote.body, file.url);
+                                        if (remote.profile.hasExternalAssets()) {
+                                            io.execute(
+                                                    () ->
+                                                            GeoAssets.sync(
+                                                                    getApplicationContext(),
+                                                                    remote.profile,
+                                                                    true));
+                                        }
                                         toast(
                                                 getString(
                                                         R.string.config_updated,
@@ -1122,6 +1144,9 @@ public final class MainActivity extends AppScreen {
                             store.importConfig(name, body);
                             int nodeCount = syncConfigNodes(name, body, "");
                             store.preferences.edit().putString("config", name).apply();
+                            if (parsed.hasExternalAssets()) {
+                                io.execute(() -> GeoAssets.sync(getApplicationContext(), parsed, false));
+                            }
                             toast(getString(R.string.config_enabled, name, configImportSummary(parsed, nodeCount)));
                             render();
                         } catch (RuntimeException e) { message(getString(R.string.import_failed_title), e.getMessage()); }

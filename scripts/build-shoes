@@ -67,6 +67,7 @@ for f in core/shoes-android/src/*.rs; do
     "${sshcmd[@]}" "cat > ~/ShadowIcbm-core/shoes-ext/src/$(basename "$f")" < "$f"
 done
 "${sshcmd[@]}" "cat > ~/ShadowIcbm-core/shoes-ext/transport_ext.patch" < core/shoes-android/transport_ext.patch
+"${sshcmd[@]}" "cat > ~/ShadowIcbm-core/shoes-ext/power_opt.patch" < core/shoes-android/power_opt.patch
 
 "${sshcmd[@]}" "bash -s -- '$version' '$variant' '$abis'" <<'REMOTE'
 set -euo pipefail
@@ -92,6 +93,7 @@ cd "$src"
 git checkout -- src/ Cargo.toml Cargo.lock
 cp "$HOME/ShadowIcbm-core/shoes-ext/src/"*.rs src/
 git apply "$HOME/ShadowIcbm-core/shoes-ext/transport_ext.patch"
+git apply "$HOME/ShadowIcbm-core/shoes-ext/power_opt.patch"
 cat "$HOME/ShadowIcbm-core/shoes-ext/shadowicbm_jni.rs" >> src/ffi/android.rs
 
 python3 - "$HOME/ShadowIcbm-core/shoes-patches" "$variant" <<'PY'
