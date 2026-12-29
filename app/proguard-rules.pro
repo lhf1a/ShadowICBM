@@ -13,8 +13,10 @@
 -keep class org.yaml.snakeyaml.** { *; }
 -dontwarn org.yaml.snakeyaml.**
 
-# Keep ZXing barcode scanner classes referenced from manifest / layout
--keep class com.journeyapps.barcodescanner.** { *; }
+# Keep zxing-cpp JNI classes and fields accessed from libzxingcpp_android.so
+-keep class zxingcpp.** { *; }
+
+# Keep ZXing core classes used for QR encoding and fallback decoding
 -keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
 

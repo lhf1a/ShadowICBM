@@ -97,6 +97,9 @@
     <string name="scan_image_no_qr">No QR code found in the selected image</string>
     <string name="scan_torch_on">Turn on flashlight</string>
     <string name="scan_torch_off">Turn off flashlight</string>
+    <string name="scan_zoom_desc">Toggle zoom</string>
+    <string name="scan_switch_to_front_camera">Switch to front camera</string>
+    <string name="scan_switch_to_back_camera">Switch to back camera</string>
 
     <!-- Config Page -->
     <string name="config_local_files">Local files</string>
@@ -210,6 +213,18 @@
     <string name="reset_preferences_message">Restore default appearance, routing, and tunnel settings. Local nodes and config files will be kept.</string>
     <string name="settings_about">About</string>
     <string name="app_tagline">Android Proxy Client</string>
+    <string name="about_github_title" translatable="false">GitHub</string>
+    <string name="about_github_repo" translatable="false">lhf1a/ShadowICBM</string>
+    <string name="about_github_url" translatable="false">https://github.com/lhf1a/ShadowICBM</string>
+    <string name="about_license_name" translatable="false">Apache License 2.0</string>
+    <string name="about_license_short" translatable="false">Apache-2.0</string>
+    <string name="about_license_url" translatable="false">https://github.com/lhf1a/ShadowICBM/blob/main/LICENSE</string>
+    <string name="about_open_source_license">Open-source license</string>
+    <string name="about_dialog_body">%1$s\nCore · shoes v0.3.8\nGitHub · %2$s\nLicense · %3$s</string>
+    <string name="about_open_github">Open GitHub</string>
+    <string name="about_view_license">View full license</string>
+    <string name="about_license_body">ShadowICBM is licensed under the Apache License, Version 2.0.\n\nThird-party open-source components:\n• shoes (MIT / Apache-2.0)\n• zxing-cpp &amp; ZXing (Apache-2.0)\n• AndroidX CameraX &amp; Material Components (Apache-2.0)\n• Gson &amp; SnakeYAML (Apache-2.0)</string>
+    <string name="about_browser_unavailable">No browser available. Link copied to clipboard.</string>
     <string name="system_settings_title">System settings</string>
     <string name="system_settings_unavailable">This device does not provide the corresponding system settings page.</string>
 

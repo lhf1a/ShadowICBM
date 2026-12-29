@@ -1,6 +1,7 @@
 package dev.shadowicbm;
 
 import android.app.Application;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,11 +23,17 @@ public final class AddNodeModel extends AndroidViewModel {
     static final class Result {
         final boolean busy, success;
         final String message;
+        final String updatedKey;
 
         Result(boolean busy, boolean success, String message) {
+            this(busy, success, message, null);
+        }
+
+        Result(boolean busy, boolean success, String message, String updatedKey) {
             this.busy = busy;
             this.success = success;
             this.message = message;
+            this.updatedKey = updatedKey;
         }
     }
 
@@ -51,8 +58,18 @@ public final class AddNodeModel extends AndroidViewModel {
                         if (subscription) {
                             SubscriptionFeed feed = SubscriptionFeed.fetch(input);
                             if (closed) return;
+                            String prevActiveKey = TunnelService.activeNodeKey;
+                            boolean wasConnected = TunnelService.hasActiveConnection();
                             int count =
-                                    store.saveSubscription(input, name, feed, TunnelService.busy());
+                                    store.saveSubscription(input, name, feed, false);
+                            if (wasConnected
+                                    && prevActiveKey != null
+                                    && store.findNode(prevActiveKey) == null) {
+                                getApplication()
+                                        .startService(
+                                                new Intent(getApplication(), TunnelService.class)
+                                                        .setAction(TunnelService.STOP));
+                            }
                             message =
                                     feed.skipped == 0
                                             ? str(R.string.subscription_saved, count)
@@ -85,18 +102,22 @@ public final class AddNodeModel extends AndroidViewModel {
     void update(String oldKey, String link) {
         Result last = state.getValue();
         if (last != null && last.busy) return;
-        if (TunnelService.busy()) {
-            state.setValue(
-                    new Result(false, false, str(R.string.disconnect_vpn_before_edit_node)));
-            return;
-        }
         state.setValue(new Result(true, false, ""));
         io.execute(
                 () -> {
                     try (NodeStore store = new NodeStore(getApplication())) {
                         if (closed) return;
-                        store.updateNode(oldKey, link);
-                        state.postValue(new Result(false, true, str(R.string.node_updated)));
+                        String newKey = store.updateNode(oldKey, link);
+                        if (oldKey != null
+                                && oldKey.equals(newKey)
+                                && TunnelService.isNodeInUse(oldKey, oldKey)) {
+                            ProxyNode updated = store.findNode(newKey);
+                            if (updated != null) {
+                                TunnelService.updateActiveNodeName(newKey, updated.name);
+                            }
+                        }
+                        state.postValue(
+                                new Result(false, true, str(R.string.node_updated), newKey));
                     } catch (IllegalArgumentException e) {
                         state.postValue(new Result(false, false, e.getMessage()));
                     } catch (RuntimeException e) {

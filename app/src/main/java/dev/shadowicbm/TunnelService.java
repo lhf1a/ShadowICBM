@@ -68,7 +68,7 @@ public final class TunnelService extends VpnService {
     };
     private static final long DNS_RELOAD_DEBOUNCE_MS = 600L;
     private static final ExecutorService CORE = Executors.newSingleThreadExecutor();
-    private static final ExecutorService PROBES = Executors.newFixedThreadPool(2);
+    private static final ExecutorService PROBES = Executors.newCachedThreadPool();
     private static final ExecutorService EVENTS = Executors.newSingleThreadExecutor();
 
     enum Phase { IDLE, CHECKING, STARTING, CONNECTED, UNVERIFIED, STOPPING, FAILED }
@@ -77,7 +77,9 @@ public final class TunnelService extends VpnService {
     static String detail = "";
     static volatile String nodeName = "";
     static volatile String activeNodeKey;
+    static volatile boolean switchingNode;
     static final Set<Runnable> listeners = new LinkedHashSet<>();
+    private static volatile TunnelService runningInstance;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile long generation;
     private boolean finishing;
@@ -92,10 +94,62 @@ public final class TunnelService extends VpnService {
     private volatile Network underlyingNetwork;
     private ConnectivityManager.NetworkCallback networkCallback;
     private Runnable pendingDnsReload;
+    private final Object probeLock = new Object();
+    private ProbeHandle activeProbe;
     // Accessed exclusively on CORE, including teardown after service destruction.
     private RouteProfile.ExternalRules activeExternal;
     private long shoesHandle;
     private ParcelFileDescriptor tunnel;
+
+    private static final class ProbeHandle {
+        private final java.util.concurrent.atomic.AtomicLong serverHandle =
+                new java.util.concurrent.atomic.AtomicLong(0);
+        volatile boolean cancelled;
+        volatile HttpURLConnection connection;
+
+        void attachServer(long handle) {
+            serverHandle.set(handle);
+            if (cancelled) stopServerAsync();
+        }
+
+        void attachConnection(HttpURLConnection conn) {
+            connection = conn;
+            if (cancelled && conn != null) {
+                try { conn.disconnect(); } catch (RuntimeException ignored) { }
+            }
+        }
+
+        void clearConnection() {
+            connection = null;
+        }
+
+        void stopServerSync() {
+            long h = serverHandle.getAndSet(0);
+            if (h > 0) {
+                try { ShoesNative.stopServer(h); } catch (Exception ignored) { }
+            }
+        }
+
+        private void stopServerAsync() {
+            long h = serverHandle.getAndSet(0);
+            if (h > 0) {
+                PROBES.execute(() -> {
+                    try { ShoesNative.stopServer(h); } catch (Exception ignored) { }
+                });
+            }
+        }
+
+        void cancel() {
+            cancelled = true;
+            HttpURLConnection conn = connection;
+            if (conn != null) {
+                PROBES.execute(() -> {
+                    try { conn.disconnect(); } catch (RuntimeException ignored) { }
+                });
+            }
+            stopServerAsync();
+        }
+    }
 
     private static final class VpnProtector implements ShoesNative.ProtectCallback {
         private final VpnService service;
@@ -114,6 +168,10 @@ public final class TunnelService extends VpnService {
         return phase != Phase.IDLE && phase != Phase.FAILED;
     }
 
+    static boolean hasActiveConnection() {
+        return (busy() && phase != Phase.STOPPING) || switchingNode;
+    }
+
     static boolean shouldVibrateOnConnect(Phase previousPhase) {
         return previousPhase != Phase.CONNECTED;
     }
@@ -124,10 +182,30 @@ public final class TunnelService extends VpnService {
         return active != null ? key.equals(active) : key.equals(fallbackSelectedKey);
     }
 
+    static void updateActiveNodeName(String key, String updatedName) {
+        if (key == null || updatedName == null || !busy()) return;
+        if (!key.equals(activeNodeKey)) return;
+        TunnelService service = runningInstance;
+        Runnable apply = () -> {
+            if (!busy() || !key.equals(activeNodeKey)) return;
+            nodeName = updatedName;
+            if (service != null) service.refreshNotification();
+            for (Runnable listener : listeners) listener.run();
+            TunnelTileService.sync(ClientApp.appContext);
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run();
+        else new Handler(Looper.getMainLooper()).post(apply);
+    }
+
     static void publish(Phase next, String message) {
         phase = next;
         detail = message;
-        if (next == Phase.IDLE || next == Phase.FAILED) activeNodeKey = null;
+        if (next == Phase.IDLE || next == Phase.FAILED) {
+            activeNodeKey = null;
+            switchingNode = false;
+        } else if (next != Phase.STOPPING && next != Phase.STARTING) {
+            switchingNode = false;
+        }
         for (Runnable listener : listeners) listener.run();
         TunnelTileService.sync(ClientApp.appContext);
     }
@@ -143,7 +221,44 @@ public final class TunnelService extends VpnService {
 
     @Override public void onCreate() {
         super.onCreate();
+        runningInstance = this;
         ensureChannel();
+    }
+
+    private void refreshNotification() {
+        if (!busy() || finishing) return;
+        int stateRes;
+        switch (phase) {
+            case CONNECTED:
+                stateRes = R.string.state_connected;
+                break;
+            case CHECKING:
+                stateRes = R.string.state_checking_exit;
+                break;
+            case UNVERIFIED:
+                stateRes = R.string.state_exit_check_failed;
+                break;
+            case STOPPING:
+                stateRes = switchingNode ? R.string.notification_switching_node : R.string.state_disconnecting;
+                break;
+            default:
+                stateRes = switchingNode ? R.string.notification_switching_node : R.string.state_connecting_vpn;
+                break;
+        }
+        try {
+            getSystemService(NotificationManager.class)
+                    .notify(NOTIFICATION, notification(getString(stateRes)));
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void abortActiveProbe() {
+        ProbeHandle previous;
+        synchronized (probeLock) {
+            previous = activeProbe;
+            activeProbe = null;
+        }
+        if (previous != null) previous.cancel();
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
@@ -189,12 +304,15 @@ public final class TunnelService extends VpnService {
             return START_NOT_STICKY;
         }
 
-        activeNodeKey = requestedKey;
+        abortActiveProbe();
         unregisterNetworkCallback();
+        activeNode = null;
+        activeNodeKey = requestedKey;
+        switchingNode = switching;
         long attempt = ++generation;
         String label = nodeName.isEmpty() ? getString(R.string.tunnel_new_node) : nodeName;
         publish(
-                Phase.STARTING,
+                switching ? Phase.STOPPING : Phase.STARTING,
                 switching
                         ? getString(R.string.tunnel_switching_to, label)
                         : getString(R.string.tunnel_starting_core));
@@ -209,8 +327,8 @@ public final class TunnelService extends VpnService {
 
         final ProxyNode node;
         try (NodeStore store = new NodeStore(this)) {
-            node = store.selected();
-            if (node == null || !node.key.equals(requestedKey)) {
+            node = store.findNode(requestedKey);
+            if (node == null) {
                 fail(attempt, getString(R.string.tunnel_selected_node_changed));
                 return;
             }
@@ -229,6 +347,13 @@ public final class TunnelService extends VpnService {
         } catch (RuntimeException e) {
             fail(attempt, diagnostic(e, false));
             return;
+        }
+        if (attempt != generation) return;
+        if (switching) {
+            String switchMsg = getString(R.string.tunnel_switching_to, node.name);
+            main.post(() -> {
+                if (attempt == generation) publish(Phase.STARTING, switchMsg);
+            });
         }
         event(
                 "代理",
@@ -420,6 +545,19 @@ public final class TunnelService extends VpnService {
 
     static long measureViaShoes(
             String baseConfig, String policy, String dnsServer, String probeUrl) throws Exception {
+        return measureViaShoes(baseConfig, policy, dnsServer, probeUrl, null);
+    }
+
+    private static long measureViaShoes(
+            String baseConfig,
+            String policy,
+            String dnsServer,
+            String probeUrl,
+            ProbeHandle cancelHandle)
+            throws Exception {
+        if (cancelHandle != null && cancelHandle.cancelled) {
+            throw new IOException("probe cancelled");
+        }
         int localPort;
         try (ServerSocket reserve = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             localPort = reserve.getLocalPort();
@@ -433,10 +571,23 @@ public final class TunnelService extends VpnService {
                             : "shoes probe server failed to start");
         }
         long handle = Long.parseLong(started.substring(3));
+        if (cancelHandle != null) {
+            cancelHandle.attachServer(handle);
+            if (cancelHandle.cancelled) {
+                cancelHandle.stopServerSync();
+                throw new IOException("probe cancelled");
+            }
+        }
         try {
             Proxy proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", localPort));
             long start = android.os.SystemClock.elapsedRealtime();
             HttpURLConnection conn = (HttpURLConnection) new URL(probeUrl).openConnection(proxy);
+            if (cancelHandle != null) {
+                cancelHandle.attachConnection(conn);
+                if (cancelHandle.cancelled) {
+                    throw new IOException("probe cancelled");
+                }
+            }
             try {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(8000);
@@ -446,10 +597,15 @@ public final class TunnelService extends VpnService {
                 if (code < 200 || code >= 400) throw new IOException("probe returned HTTP " + code);
                 return android.os.SystemClock.elapsedRealtime() - start;
             } finally {
+                if (cancelHandle != null) cancelHandle.clearConnection();
                 conn.disconnect();
             }
         } finally {
-            ShoesNative.stopServer(handle);
+            if (cancelHandle != null) {
+                cancelHandle.stopServerSync();
+            } else {
+                ShoesNative.stopServer(handle);
+            }
         }
     }
 
@@ -486,6 +642,11 @@ public final class TunnelService extends VpnService {
                     .notify(NOTIFICATION, notification(getString(R.string.notification_exit_blocked)));
             return;
         }
+        abortActiveProbe();
+        ProbeHandle handle = new ProbeHandle();
+        synchronized (probeLock) {
+            activeProbe = handle;
+        }
         publish(Phase.CHECKING, getString(R.string.tunnel_checking_site));
         getSystemService(NotificationManager.class)
                 .notify(NOTIFICATION, notification(getString(R.string.state_checking_exit)));
@@ -493,7 +654,17 @@ public final class TunnelService extends VpnService {
         boolean direct = probePolicy.equals("DIRECT");
         String policy = direct ? "DIRECT" : "PROXY";
         String dnsServer = resolverDns;
-        PROBES.execute(() -> probe(attempt, node, baseConfig, policy, dnsServer, direct, vibrateOnConnect));
+        PROBES.execute(
+                () ->
+                        probe(
+                                attempt,
+                                node,
+                                baseConfig,
+                                policy,
+                                dnsServer,
+                                direct,
+                                vibrateOnConnect,
+                                handle));
     }
 
     private void probe(
@@ -503,15 +674,16 @@ public final class TunnelService extends VpnService {
             String policy,
             String dnsServer,
             boolean direct,
-            boolean vibrateOnConnect) {
-        if (attempt != generation) return;
+            boolean vibrateOnConnect,
+            ProbeHandle handle) {
+        if (attempt != generation || handle.cancelled) return;
         try {
-            // The probe uses an isolated short-lived shoes instance so disconnect can
-            // tear down the real TUN immediately even while the HTTPS check is running.
-            long ms = measureViaShoes(baseConfig, policy, dnsServer, PROBE);
+            // The probe uses an isolated short-lived shoes instance so disconnect or switch
+            // can abort the probe and tear down the real TUN immediately.
+            long ms = measureViaShoes(baseConfig, policy, dnsServer, PROBE, handle);
             if (ms < 0) throw new IOException("probe failed");
             main.post(() -> {
-                if (attempt != generation) return;
+                if (attempt != generation || handle.cancelled) return;
                 event("代理", getString(R.string.tunnel_log_exit_probe_ms, node.name, ms));
                 publish(Phase.CONNECTED, getString(R.string.tunnel_exit_probe_ms, ms));
                 if (vibrateOnConnect) vibrateConnected();
@@ -519,7 +691,7 @@ public final class TunnelService extends VpnService {
                         .notify(NOTIFICATION, notification(getString(R.string.state_connected)));
             });
         } catch (Exception | LinkageError error) {
-            if (attempt != generation) return;
+            if (attempt != generation || handle.cancelled) return;
             if (BuildConfig.DEBUG) {
                 android.util.Log.w("TunnelService", "exit probe failed: " + error);
             }
@@ -528,12 +700,16 @@ public final class TunnelService extends VpnService {
                             ? getString(R.string.tunnel_direct_probe_failed)
                             : probeFailure(error, node);
             main.post(() -> {
-                if (attempt != generation) return;
+                if (attempt != generation || handle.cancelled) return;
                 event("代理", node.name + " · " + reason);
                 publish(Phase.UNVERIFIED, getString(R.string.tunnel_vpn_still_running, reason));
                 getSystemService(NotificationManager.class)
                         .notify(NOTIFICATION, notification(getString(R.string.state_exit_check_failed)));
             });
+        } finally {
+            synchronized (probeLock) {
+                if (activeProbe == handle) activeProbe = null;
+            }
         }
     }
 
@@ -566,12 +742,24 @@ public final class TunnelService extends VpnService {
             for (String server : dns) builder.addDnsServer(server);
             tunnel = builder.establish();
             if (tunnel == null) throw new SecurityException("VPN permission revoked");
+            if (attempt != generation) {
+                closeCore();
+                return;
+            }
             RouteProfile.ExternalRules external =
                     GeoAssets.resolve(getApplicationContext(), activeProfile, geoipCnPath);
+            if (attempt != generation) {
+                closeCore();
+                return;
+            }
             long handle = startShoesTun(node, resolverDns, external);
             if (handle <= 0) throw new IOException("shoes failed to start TUN");
             shoesHandle = handle;
             activeExternal = external;
+            if (attempt != generation) {
+                closeCore();
+                return;
+            }
             event("DNS", getString(R.string.tunnel_log_dns, String.join(" / ", dns)));
             final Network initialUnderlying = underlying;
             main.post(() -> {
@@ -812,6 +1000,8 @@ public final class TunnelService extends VpnService {
     private void stopConnection(String error) {
         if (finishing) return;
         finishing = true;
+        switchingNode = false;
+        abortActiveProbe();
         unregisterNetworkCallback();
         activeNode = null;
         activeNodeKey = null;
@@ -848,8 +1038,11 @@ public final class TunnelService extends VpnService {
 
     @Override public void onDestroy() {
         generation++;
+        switchingNode = false;
+        abortActiveProbe();
         unregisterNetworkCallback();
         activeNodeKey = null;
+        if (runningInstance == this) runningInstance = null;
         CORE.execute(this::closeCore);
         if (busy()) publish(Phase.IDLE, "");
         super.onDestroy();

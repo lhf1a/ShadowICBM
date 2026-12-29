@@ -1329,6 +1329,10 @@ final class PageList {
         row(icon, title, null, value, null, false, false, click != null, false, click);
     }
 
+    void linkWithSubtitle(int icon, String title, String subtitle, Runnable click) {
+        row(icon, title, subtitle, null, null, false, false, click != null, false, click);
+    }
+
     void destructiveLink(int icon, String title, Runnable click) {
         row(icon, title, null, null, null, false, true, false, false, click);
     }

@@ -95,6 +95,9 @@
     <string name="scan_image_no_qr">未在所选图片中识别到二维码</string>
     <string name="scan_torch_on">打开手电筒</string>
     <string name="scan_torch_off">关闭手电筒</string>
+    <string name="scan_zoom_desc">切换缩放倍率</string>
+    <string name="scan_switch_to_front_camera">切换到前置摄像头</string>
+    <string name="scan_switch_to_back_camera">切换到后置摄像头</string>
 
     <!-- Config Page -->
     <string name="config_local_files">本地文件</string>
@@ -205,6 +208,12 @@
     <string name="reset_preferences_message">恢复默认外观、路由和隧道参数，保留本地节点和配置文件。</string>
     <string name="settings_about">关于</string>
     <string name="app_tagline">Android 代理客户端</string>
+    <string name="about_open_source_license">开源协议</string>
+    <string name="about_dialog_body">%1$s\n核心 · shoes v0.3.8\nGitHub · %2$s\n开源协议 · %3$s</string>
+    <string name="about_open_github">访问 GitHub</string>
+    <string name="about_view_license">查看完整协议</string>
+    <string name="about_license_body">ShadowICBM 采用 Apache License 2.0 开源协议。\n\n主要第三方开源组件：\n• shoes（MIT / Apache-2.0）\n• zxing-cpp 与 ZXing（Apache-2.0）\n• AndroidX CameraX 与 Material Components（Apache-2.0）\n• Gson 与 SnakeYAML（Apache-2.0）</string>
+    <string name="about_browser_unavailable">未找到可用浏览器，已复制链接到剪贴板。</string>
     <string name="system_settings_title">系统设置</string>
     <string name="system_settings_unavailable">此设备未提供对应的系统设置页面。</string>
 

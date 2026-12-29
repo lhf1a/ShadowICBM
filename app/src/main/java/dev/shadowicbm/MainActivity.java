@@ -20,8 +20,6 @@ import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.navigation.NavigationBarView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
-import com.journeyapps.barcodescanner.ScanContract;
-import com.journeyapps.barcodescanner.ScanOptions;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +42,7 @@ public final class MainActivity extends AppScreen {
     private String selectedNodeKey;
     private String pendingNode;
     private String pendingNodeName;
+    private String requestedNodeKey;
     private boolean startRequested;
     private final java.util.Set<String> collapsed = new java.util.LinkedHashSet<>();
     private final java.util.Set<String> sortedByLatency = new java.util.LinkedHashSet<>();
@@ -61,7 +60,16 @@ public final class MainActivity extends AppScreen {
         @Override public void handleOnBackPressed() { navigation.setSelectedItemId(R.id.home_tab); }
     };
     private final Runnable onSession = () -> {
-        startRequested = false;
+        if (startRequested) {
+            String active = TunnelService.activeNodeKey;
+            if (requestedNodeKey == null
+                    || active == null
+                    || requestedNodeKey.equals(active)
+                    || !TunnelService.busy()) {
+                startRequested = false;
+                requestedNodeKey = null;
+            }
+        }
         if (tab == R.id.home_tab && heroHost != null) {
             renderHeroCard(heroNode);
         } else {
@@ -78,9 +86,9 @@ public final class MainActivity extends AppScreen {
             });
     private final ActivityResultLauncher<String> notifications = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> { });
-    private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(new ScanContract(), result -> {
-        if (result.getContents() != null) {
-            String text = result.getContents();
+    private final ActivityResultLauncher<String> scanner = registerForActivityResult(new ScanActivity.Contract(), result -> {
+        if (result.contents != null) {
+            String text = result.contents;
             SubscriptionFeed.ScannedSubscription sub = SubscriptionFeed.parseScanLink(text);
             if (sub != null) {
                 Intent add = new Intent(this, AddNodeActivity.class).putExtra("url", sub.url);
@@ -90,26 +98,16 @@ public final class MainActivity extends AppScreen {
                 openImport(NodeLinks.unwrapScanLink(text));
             }
         }
-        else if (result.getOriginalIntent() != null && result.getOriginalIntent().getBooleanExtra("MISSING_CAMERA_PERMISSION", false))
+        else if (result.missingCameraPermission)
             message(getString(R.string.scan_title), getString(R.string.scan_camera_permission_node));
     });
-    private final ActivityResultLauncher<ScanOptions> configScanner = registerForActivityResult(new ScanContract(), result -> {
-        if (result.getContents() != null) {
-            handleConfigScan(result.getContents());
-        } else if (result.getOriginalIntent() != null
-                && result.getOriginalIntent().getBooleanExtra("MISSING_CAMERA_PERMISSION", false)) {
+    private final ActivityResultLauncher<String> configScanner = registerForActivityResult(new ScanActivity.Contract(), result -> {
+        if (result.contents != null) {
+            handleConfigScan(result.contents);
+        } else if (result.missingCameraPermission) {
             message(getString(R.string.scan_title), getString(R.string.scan_camera_permission_config));
         }
     });
-
-    static ScanOptions scanOptions(String prompt) {
-        return new ScanOptions()
-                .setCaptureActivity(ScanActivity.class)
-                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt(prompt)
-                .setOrientationLocked(true)
-                .setBeepEnabled(false);
-    }
     private final ActivityResultLauncher<String[]> configPicker = registerForActivityResult(
             new ActivityResultContracts.OpenDocument(), this::readConfig);
     private final ActivityResultLauncher<String> exportPicker = registerForActivityResult(
@@ -118,7 +116,20 @@ public final class MainActivity extends AppScreen {
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                     String editedKey = result.getData().getStringExtra("editedKey");
+                    String updatedKey = result.getData().getStringExtra("updatedKey");
                     if (editedKey != null) latency.forget(editedKey);
+                    if (updatedKey != null && !updatedKey.equals(editedKey)) {
+                        latency.forget(updatedKey);
+                        if (isConnectionInProgress() && isNodeInUse(editedKey)) {
+                            ProxyNode updated = store.findNode(updatedKey);
+                            if (updated != null) {
+                                store.select(updated.key);
+                                switchToNode(updated);
+                                return;
+                            }
+                        }
+                    }
+                    render();
                 }
             });
 
@@ -214,7 +225,7 @@ public final class MainActivity extends AppScreen {
             toolbar.setLogo(logo);
             toolbarAction(getString(R.string.scan_node_qr), R.drawable.ic_scan, () -> {
                 if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
-                    scanner.launch(scanOptions(getString(R.string.scan_node_prompt)));
+                    scanner.launch(getString(R.string.scan_node_prompt));
                 else message(getString(R.string.scan_title), getString(R.string.scan_no_camera_node));
             });
             toolbarAction(getString(R.string.add_node), R.drawable.ic_add, this::openAdd);
@@ -224,7 +235,7 @@ public final class MainActivity extends AppScreen {
                 toolbarAction(getString(R.string.scan_config_qr), R.drawable.ic_scan, () -> {
                     if (!canChangeTunnel()) return;
                     if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-                        configScanner.launch(scanOptions(getString(R.string.scan_config_prompt)));
+                        configScanner.launch(getString(R.string.scan_config_prompt));
                     } else {
                         message(getString(R.string.scan_title), getString(R.string.scan_no_camera_config));
                     }
@@ -289,7 +300,7 @@ public final class MainActivity extends AppScreen {
                         getString(R.string.connectivity_test),
                         progress != null ? progress : method,
                         progress != null,
-                        () -> testNodes(nodes));
+                        () -> testNodes(store.nodes()));
 
         list.supportingPane();
         List<ProxyNode> local = store.localNodes();
@@ -359,12 +370,15 @@ public final class MainActivity extends AppScreen {
                                     if (!refreshingSubs.remove(sub.url)) return;
                                     if (isDestroyed() || isFinishing()) return;
                                     try {
+                                        String prevActiveKey = TunnelService.activeNodeKey;
+                                        String prevActiveName = TunnelService.nodeName;
+                                        boolean wasConnected = isConnectionInProgress();
                                         int count =
                                                 store.saveSubscription(
                                                         sub.url,
                                                         sub.name,
                                                         feed,
-                                                        TunnelService.busy());
+                                                        false);
                                         sortingPending.clear();
                                         latency.clear();
                                         String toastText =
@@ -379,6 +393,27 @@ public final class MainActivity extends AppScreen {
                                                                 sub.label(),
                                                                 count);
                                         toast(toastText);
+                                        if (wasConnected
+                                                && prevActiveKey != null
+                                                && store.findNode(prevActiveKey) == null) {
+                                            ProxyNode replacement = null;
+                                            if (prevActiveName != null && !prevActiveName.isEmpty()) {
+                                                for (ProxyNode candidate : store.subscriptionNodes(sub.url)) {
+                                                    if (prevActiveName.equals(candidate.name)) {
+                                                        replacement = candidate;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if (replacement != null) {
+                                                store.select(replacement.key);
+                                                switchToNode(replacement);
+                                                return;
+                                            }
+                                            startService(
+                                                    new Intent(this, TunnelService.class)
+                                                            .setAction(TunnelService.STOP));
+                                        }
                                         render();
                                     } catch (RuntimeException e) {
                                         render();
@@ -479,13 +514,16 @@ public final class MainActivity extends AppScreen {
                         edit,
                         active,
                         () -> {
+                            if (active && isNodeInUse(node.key)) return;
+                            boolean shouldSwitch = isConnectionInProgress();
                             store.select(node.key);
                             feedback();
-                            if (TunnelService.busy() || startRequested) {
-                                render();
-                                requestConnection(node);
+                            if (shouldSwitch) {
+                                switchToNode(node);
                             } else {
-                                TunnelService.publish(TunnelService.Phase.IDLE, "");
+                                if (TunnelService.phase != TunnelService.Phase.STOPPING) {
+                                    TunnelService.publish(TunnelService.Phase.IDLE, "");
+                                }
                                 render();
                             }
                         });
@@ -562,6 +600,17 @@ public final class MainActivity extends AppScreen {
 
     private boolean isTunnelActive() {
         return TunnelService.busy() || startRequested || pendingNode != null;
+    }
+
+    private boolean isConnectionInProgress() {
+        return TunnelService.hasActiveConnection() || startRequested || pendingNode != null;
+    }
+
+    private void switchToNode(ProxyNode node) {
+        pendingNode = node.key;
+        pendingNodeName = node.name;
+        render();
+        requestConnection(node);
     }
 
     private boolean isNodeInUse(String key) {
@@ -767,7 +816,8 @@ public final class MainActivity extends AppScreen {
         toggle.setEnabled(
                 pendingNode == null
                         && !startRequested
-                        && TunnelService.phase != TunnelService.Phase.STOPPING);
+                        && (TunnelService.phase != TunnelService.Phase.STOPPING
+                                || TunnelService.switchingNode));
         Runnable connect = () -> {
             if (!toggle.isEnabled()) return;
             feedback();
@@ -819,6 +869,7 @@ public final class MainActivity extends AppScreen {
         if (key == null) { refreshHero(); return; }
         try {
             startRequested = true;
+            requestedNodeKey = key;
             refreshHero();
             Intent intent = new Intent(this, TunnelService.class)
                     .setAction(TunnelService.CONNECT)
@@ -827,6 +878,7 @@ public final class MainActivity extends AppScreen {
             startForegroundService(intent);
         } catch (RuntimeException e) {
             startRequested = false;
+            requestedNodeKey = null;
             TunnelService.publish(TunnelService.Phase.FAILED, getString(R.string.vpn_foreground_denied));
             return;
         }

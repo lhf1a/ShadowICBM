@@ -135,4 +135,67 @@ public final class NodeShareQrTest {
         assertEquals(320, downsampled.getHeight());
         assertEquals(payload, QrDecoder.decodeAllPasses(downsampled));
     }
+
+    @Test
+    public void qrDecoderRecoversLowContrastTightlyCroppedAndEmbeddedScreenshotQrCodes()
+            throws Exception {
+        String payload =
+                "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443"
+                        + "?security=reality&type=tcp&sni=www.example.com"
+                        + "&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=01020304#MeizuQR";
+
+        // 1. Low-contrast (dim/glare-washed) QR code: luminance compressed into [112, 152]
+        BitMatrix matrix = NodeShareQr.encodeMatrix(payload, 420);
+        int w = matrix.getWidth();
+        int h = matrix.getHeight();
+        int[] lowContrast = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            int offset = y * w;
+            for (int x = 0; x < w; x++) {
+                lowContrast[offset + x] = matrix.get(x, y) ? 0xFF707070 : 0xFF989898;
+            }
+        }
+        LuminanceSource stretched =
+                QrDecoder.stretchContrast(new RGBLuminanceSource(w, h, lowContrast));
+        assertNotNull("Expected contrast stretch to activate on narrow dynamic range", stretched);
+        assertEquals(payload, QrDecoder.decodeRgb(lowContrast, w, h));
+
+        // 2. Tightly-cropped QR code with zero quiet zone (tests padWhiteBorder)
+        int[] bounds = matrix.getEnclosingRectangle();
+        assertNotNull(bounds);
+        int bx = bounds[0];
+        int by = bounds[1];
+        int bw = bounds[2];
+        int bh = bounds[3];
+        int[] cropped = new int[bw * bh];
+        for (int y = 0; y < bh; y++) {
+            int offset = y * bw;
+            for (int x = 0; x < bw; x++) {
+                cropped[offset + x] = matrix.get(bx + x, by + y) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        }
+        assertEquals(payload, QrDecoder.decodeRgb(cropped, bw, bh));
+
+        // 3. Small QR code embedded in a tall mobile screenshot (720x1600)
+        int sw = 720;
+        int sh = 1600;
+        int[] screenshot = new int[sw * sh];
+        for (int y = 0; y < sh; y++) {
+            int row = y * sw;
+            int bg = (y < 140 || y > 1460) ? 0xFF1A1C1E : 0xFF2B2F36;
+            for (int x = 0; x < sw; x++) {
+                screenshot[row + x] = bg;
+            }
+        }
+        BitMatrix smallQr = NodeShareQr.encodeMatrix(payload, 320);
+        int ox = (sw - 320) / 2;
+        int oy = 1040; // Lower half of a tall phone screenshot
+        for (int y = 0; y < 320; y++) {
+            int dstRow = (oy + y) * sw + ox;
+            for (int x = 0; x < 320; x++) {
+                screenshot[dstRow + x] = smallQr.get(x, y) ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        }
+        assertEquals(payload, QrDecoder.decodeRgb(screenshot, sw, sh));
+    }
 }

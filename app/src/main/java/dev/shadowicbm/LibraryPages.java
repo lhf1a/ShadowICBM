@@ -2,8 +2,11 @@ package dev.shadowicbm;
 
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.text.InputType;
@@ -369,14 +372,55 @@ final class LibraryPages {
         page.group();
         String appName = activity.getString(R.string.app_name);
         String tagline = str(R.string.app_tagline);
-        page.link(R.drawable.ic_icbm, appName, null, () -> {
-            try {
-                String version = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-                activity.message(appName + " " + version, tagline + "\nshoes v0.3.8");
-            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-                activity.message(appName, tagline);
+        String githubUrl = str(R.string.about_github_url);
+        String licenseName = str(R.string.about_license_name);
+        String version = "";
+        try {
+            String v =
+                    activity.getPackageManager()
+                            .getPackageInfo(activity.getPackageName(), 0)
+                            .versionName;
+            if (v != null) version = v;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+        }
+        String aboutTitle = version.isEmpty() ? appName : appName + " " + version;
+        page.link(R.drawable.ic_icbm, appName, version.isEmpty() ? null : version, () ->
+                new MaterialAlertDialogBuilder(activity)
+                        .setTitle(aboutTitle)
+                        .setMessage(str(R.string.about_dialog_body, tagline, githubUrl, licenseName))
+                        .setNeutralButton(R.string.about_open_github, (d, w) -> openUrl(githubUrl))
+                        .setPositiveButton(R.string.done, null)
+                        .show());
+        page.linkWithSubtitle(
+                R.drawable.ic_link,
+                str(R.string.about_github_title),
+                githubUrl,
+                () -> openUrl(githubUrl));
+        page.link(
+                R.drawable.ic_rules,
+                str(R.string.about_open_source_license),
+                str(R.string.about_license_short),
+                () ->
+                        new MaterialAlertDialogBuilder(activity)
+                                .setTitle(R.string.about_open_source_license)
+                                .setMessage(str(R.string.about_license_body))
+                                .setNeutralButton(
+                                        R.string.about_view_license,
+                                        (d, w) -> openUrl(str(R.string.about_license_url)))
+                                .setPositiveButton(R.string.done, null)
+                                .show());
+    }
+
+    private void openUrl(String url) {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (ActivityNotFoundException e) {
+            ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("URL", url));
             }
-        });
+            activity.toast(str(R.string.about_browser_unavailable));
+        }
     }
 
     private void system(Intent intent) {

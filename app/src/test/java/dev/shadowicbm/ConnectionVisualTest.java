@@ -87,4 +87,35 @@ public final class ConnectionVisualTest {
         assertTrue(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.FAILED));
         assertFalse(TunnelService.shouldVibrateOnConnect(TunnelService.Phase.CONNECTED));
     }
+
+    @Test
+    public void hasActiveConnectionTracksRunningAndSwitchingPhases() {
+        TunnelService.Phase prevPhase = TunnelService.phase;
+        boolean prevSwitching = TunnelService.switchingNode;
+        try {
+            TunnelService.switchingNode = false;
+            TunnelService.phase = TunnelService.Phase.IDLE;
+            assertFalse(TunnelService.hasActiveConnection());
+            TunnelService.phase = TunnelService.Phase.FAILED;
+            assertFalse(TunnelService.hasActiveConnection());
+            TunnelService.phase = TunnelService.Phase.STOPPING;
+            assertFalse(TunnelService.hasActiveConnection());
+
+            TunnelService.phase = TunnelService.Phase.STARTING;
+            assertTrue(TunnelService.hasActiveConnection());
+            TunnelService.phase = TunnelService.Phase.CHECKING;
+            assertTrue(TunnelService.hasActiveConnection());
+            TunnelService.phase = TunnelService.Phase.CONNECTED;
+            assertTrue(TunnelService.hasActiveConnection());
+            TunnelService.phase = TunnelService.Phase.UNVERIFIED;
+            assertTrue(TunnelService.hasActiveConnection());
+
+            TunnelService.phase = TunnelService.Phase.STOPPING;
+            TunnelService.switchingNode = true;
+            assertTrue(TunnelService.hasActiveConnection());
+        } finally {
+            TunnelService.phase = prevPhase;
+            TunnelService.switchingNode = prevSwitching;
+        }
+    }
 }

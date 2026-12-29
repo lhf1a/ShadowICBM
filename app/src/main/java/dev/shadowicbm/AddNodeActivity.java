@@ -50,8 +50,6 @@ import com.google.android.material.shape.MaterialShapeDrawable;
 import com.google.android.material.shape.ShapeAppearanceModel;
 import com.google.android.material.textfield.TextInputLayout;
 import com.google.zxing.WriterException;
-import com.journeyapps.barcodescanner.ScanContract;
-import com.journeyapps.barcodescanner.ScanOptions;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -85,13 +83,13 @@ public final class AddNodeActivity extends AppScreen {
                     r -> {
                         if (r.getResultCode() == RESULT_OK) finishSuccess();
                     });
-    private final ActivityResultLauncher<ScanOptions> scanner =
+    private final ActivityResultLauncher<String> scanner =
             registerForActivityResult(
-                    new ScanContract(),
+                    new ScanActivity.Contract(),
                     r -> {
-                        if (r.getContents() != null) {
+                        if (r.contents != null) {
                             SubscriptionFeed.ScannedSubscription sub =
-                                    SubscriptionFeed.parseScanLink(r.getContents());
+                                    SubscriptionFeed.parseScanLink(r.contents);
                             if (sub != null) {
                                 type = SUB;
                                 editingSubscription = false;
@@ -99,11 +97,9 @@ public final class AddNodeActivity extends AppScreen {
                                 if (!sub.name.isEmpty()) draft().putString("name", sub.name);
                                 showForm();
                             } else {
-                                openImport(NodeLinks.unwrapScanLink(r.getContents()));
+                                openImport(NodeLinks.unwrapScanLink(r.contents));
                             }
-                        } else if (r.getOriginalIntent() != null
-                                && r.getOriginalIntent()
-                                        .getBooleanExtra("MISSING_CAMERA_PERMISSION", false)) {
+                        } else if (r.missingCameraPermission) {
                             showError(getString(R.string.scan_camera_permission_add));
                         }
                     });
@@ -268,7 +264,7 @@ public final class AddNodeActivity extends AppScreen {
                     busy = r.busy;
                     if (r.success) {
                         Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
-                        finishSuccess();
+                        finishSuccess(r.updatedKey);
                         return;
                     }
                     setEnabled(content, !busy);
@@ -278,8 +274,13 @@ public final class AddNodeActivity extends AppScreen {
     }
 
     private void finishSuccess() {
+        finishSuccess(null);
+    }
+
+    private void finishSuccess(String updatedKey) {
         Intent data = new Intent();
         if (editingNodeKey != null) data.putExtra("editedKey", editingNodeKey);
+        if (updatedKey != null) data.putExtra("updatedKey", updatedKey);
         setResult(RESULT_OK, data);
         finish();
     }
@@ -535,8 +536,7 @@ public final class AddNodeActivity extends AppScreen {
                             showError(getString(R.string.scan_no_camera_add));
                             return;
                         }
-                        scanner.launch(
-                                MainActivity.scanOptions(getString(R.string.scan_node_or_sub_prompt)));
+                        scanner.launch(getString(R.string.scan_node_or_sub_prompt));
                     });
             actionRow(getString(R.string.import_links_or_file), R.drawable.ic_import_file, () -> openImport(null));
         }

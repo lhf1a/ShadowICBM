@@ -89,7 +89,7 @@ public final class NavigationDeviceTest {
             });
             try {
                 android.content.pm.ActivityInfo scanInfo = context.getPackageManager().getActivityInfo(
-                        new android.content.ComponentName(context, com.journeyapps.barcodescanner.CaptureActivity.class), 0);
+                        new android.content.ComponentName(context, ScanActivity.class), 0);
                 assertEquals(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, scanInfo.screenOrientation);
             } catch (android.content.pm.PackageManager.NameNotFoundException e) {
                 throw new AssertionError(e);
