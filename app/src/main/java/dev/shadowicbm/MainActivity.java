@@ -38,7 +38,7 @@ public final class MainActivity extends AppScreen {
             new java.util.HashMap<>();
     private PageList.TileHandle latencyTile;
     private android.widget.FrameLayout heroHost;
-    private ProxyNode heroNode;
+    private TunnelTarget.ResolvedTarget heroTarget;
     private String selectedNodeKey;
     private String pendingNode;
     private String pendingNodeName;
@@ -71,7 +71,7 @@ public final class MainActivity extends AppScreen {
             }
         }
         if (tab == R.id.home_tab && heroHost != null) {
-            renderHeroCard(heroNode);
+            renderHeroCard(heroTarget);
         } else {
             render();
         }
@@ -121,10 +121,16 @@ public final class MainActivity extends AppScreen {
                     if (updatedKey != null && !updatedKey.equals(editedKey)) {
                         latency.forget(updatedKey);
                         if (isConnectionInProgress() && isNodeInUse(editedKey)) {
+                            TunnelTarget.ResolvedTarget activeTarget =
+                                    store.resolveTarget(TunnelService.activeNodeKey);
+                            if (activeTarget != null) {
+                                switchToTarget(activeTarget);
+                                return;
+                            }
                             ProxyNode updated = store.findNode(updatedKey);
                             if (updated != null) {
                                 store.select(updated.key);
-                                switchToNode(updated);
+                                switchToTarget(TunnelTarget.ResolvedTarget.ofNode(updated));
                                 return;
                             }
                         }
@@ -172,21 +178,41 @@ public final class MainActivity extends AppScreen {
         navigation.setOnItemReselectedListener(item -> scroll.smoothScrollTo(0, 0));
         getOnBackPressedDispatcher().addCallback(this, back);
         restoreScroll();
-        handleAutoConnect(getIntent());
+        handleIncomingIntent(getIntent());
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            Uri data = intent.getData();
+            intent.setData(null);
+            if (GroupEditors.handleDeepLink(this, data)) return;
+        }
         handleAutoConnect(intent);
+    }
+
+    void selectTab(int tabId) {
+        if (tab != tabId && navigation != null) {
+            navigation.setSelectedItemId(tabId);
+        }
+    }
+
+    void runIo(Runnable task) {
+        io.execute(task);
     }
 
     private void handleAutoConnect(Intent intent) {
         if (intent == null || !intent.getBooleanExtra(TunnelTileService.EXTRA_AUTO_CONNECT, false)) return;
         intent.removeExtra(TunnelTileService.EXTRA_AUTO_CONNECT);
         if (TunnelService.busy() || startRequested || pendingNode != null) return;
-        ProxyNode selected = store.selected();
-        if (selected != null) requestConnection(selected);
+        TunnelTarget.ResolvedTarget selected = store.selectedTarget();
+        if (selected != null) requestConnection(selected.key, selected.title);
     }
 
     private void restoreScroll() {
@@ -214,7 +240,7 @@ public final class MainActivity extends AppScreen {
         latencyChips.clear();
         latencyTile = null;
         heroHost = null;
-        heroNode = null;
+        heroTarget = null;
         toolbar.getMenu().clear();
         boolean home = tab == R.id.home_tab;
         toolbar.setTitle(home ? getString(R.string.app_name) : navigation.getMenu().findItem(tab).getTitle());
@@ -262,10 +288,9 @@ public final class MainActivity extends AppScreen {
     }
 
     private void home() {
-        ProxyNode selected = store.selected();
+        TunnelTarget.ResolvedTarget selected = store.selectedTarget();
         selectedNodeKey = selected == null ? null : selected.key;
-        heroNode = selected;
-        List<ProxyNode> nodes = store.nodes();
+        heroTarget = selected;
         heroHost = list.connectionSlot();
         renderHeroCard(selected);
 
@@ -302,7 +327,59 @@ public final class MainActivity extends AppScreen {
                         progress != null,
                         () -> testNodes(store.nodes()));
 
+        List<TunnelTarget.Balancer> balancers = store.balancers();
+        List<TunnelTarget.ProxyChain> chains = store.proxyChains();
+        list.quickTiles(
+                R.drawable.ic_pulse,
+                getString(R.string.balancers),
+                balancers.isEmpty()
+                        ? getString(R.string.balancer_tile_empty)
+                        : getString(R.string.balancer_tile_count, balancers.size()),
+                () -> GroupEditors.showBalancerEditor(this, null),
+                R.drawable.ic_link,
+                getString(R.string.proxy_chains),
+                chains.isEmpty()
+                        ? getString(R.string.proxy_chain_tile_empty)
+                        : getString(R.string.proxy_chain_tile_count, chains.size()),
+                false,
+                () -> GroupEditors.showProxyChainEditor(this, null));
+
         list.supportingPane();
+
+        if (!balancers.isEmpty()) {
+            boolean balExpanded = !collapsed.contains("balancers");
+            View addBal =
+                    list.action(
+                            R.drawable.ic_add,
+                            getString(R.string.balancer_create),
+                            () -> GroupEditors.showBalancerEditor(this, null));
+            list.sectionHeading(
+                    View.NO_ID,
+                    getString(R.string.balancers),
+                    balancers.size(),
+                    balExpanded,
+                    expanded -> onGroupToggled("balancers", expanded),
+                    addBal);
+            for (TunnelTarget.Balancer bal : balancers) renderBalancerRow(bal, selectedNodeKey);
+        }
+
+        if (!chains.isEmpty()) {
+            boolean chainExpanded = !collapsed.contains("chains");
+            View addChain =
+                    list.action(
+                            R.drawable.ic_add,
+                            getString(R.string.proxy_chain_create),
+                            () -> GroupEditors.showProxyChainEditor(this, null));
+            list.sectionHeading(
+                    View.NO_ID,
+                    getString(R.string.proxy_chains),
+                    chains.size(),
+                    chainExpanded,
+                    expanded -> onGroupToggled("chains", expanded),
+                    addChain);
+            for (TunnelTarget.ProxyChain chain : chains) renderChainRow(chain, selectedNodeKey);
+        }
+
         List<ProxyNode> local = store.localNodes();
         List<NodeStore.Subscription> subscriptions = store.subscriptions();
         boolean localExpanded = !collapsed.contains("local");
@@ -320,7 +397,7 @@ public final class MainActivity extends AppScreen {
         if (local.isEmpty() && subscriptions.isEmpty()) {
             list.link(R.drawable.ic_add, getString(R.string.add_first_node), null, this::openAdd);
         } else if (!local.isEmpty()) {
-            for (ProxyNode node : ordered("local", local)) renderNodeRow(node, selected);
+            for (ProxyNode node : ordered("local", local)) renderNodeRow(node, selectedNodeKey);
         }
         for (NodeStore.Subscription sub : subscriptions) {
             List<ProxyNode> groupNodes = store.subscriptionNodes(sub.url);
@@ -348,7 +425,7 @@ public final class MainActivity extends AppScreen {
                             sort,
                             refresh);
             attachDeleteLongPress(subSection.header(), () -> confirmDeleteSubscriptionGroup(sub));
-            for (ProxyNode node : ordered(sub.url, groupNodes)) renderNodeRow(node, selected);
+            for (ProxyNode node : ordered(sub.url, groupNodes)) renderNodeRow(node, selectedNodeKey);
         }
     }
 
@@ -364,7 +441,7 @@ public final class MainActivity extends AppScreen {
         io.execute(
                 () -> {
                     try {
-                        SubscriptionFeed feed = SubscriptionFeed.fetch(sub.url);
+                        SubscriptionFeed feed = SubscriptionFeed.fetch(getApplicationContext(), sub.url);
                         runOnUiThread(
                                 () -> {
                                     if (!refreshingSubs.remove(sub.url)) return;
@@ -502,8 +579,96 @@ public final class MainActivity extends AppScreen {
         feedback();
     }
 
-    private void renderNodeRow(ProxyNode node, ProxyNode selected) {
-        boolean active = selected != null && node.key.equals(selected.key);
+    private void renderBalancerRow(TunnelTarget.Balancer bal, String selectedKey) {
+        String key = bal.key();
+        boolean active = key.equals(selectedKey);
+        List<ProxyNode> members = store.resolveBalancerMembers(bal);
+        String subtitle =
+                GroupEditors.strategyLabel(this, bal.strategy)
+                        + " · "
+                        + getString(R.string.balancer_members_count, members.size());
+        if (active
+                && key.equals(TunnelService.activeNodeKey)
+                && !TunnelService.activeSubNodeName.isEmpty()) {
+            subtitle =
+                    GroupEditors.strategyLabel(this, bal.strategy)
+                            + " · "
+                            + TunnelService.activeSubNodeName;
+        }
+        View edit =
+                list.action(
+                        R.drawable.ic_edit,
+                        getString(R.string.edit_node_desc, bal.name),
+                        active,
+                        () -> GroupEditors.showBalancerEditor(this, bal));
+        LinearLayout row =
+                list.selectableRow(
+                        active ? R.drawable.ic_check : R.drawable.ic_pulse,
+                        bal.name,
+                        subtitle,
+                        null,
+                        edit,
+                        active,
+                        () -> selectAndMaybeSwitch(TunnelTarget.ResolvedTarget.ofBalancer(bal, members), active));
+        row.setStateDescription(getString(active ? R.string.state_selected : R.string.state_unselected));
+        attachDeleteLongPress(row, () -> confirmDeleteBalancer(bal));
+    }
+
+    private void renderChainRow(TunnelTarget.ProxyChain chain, String selectedKey) {
+        String key = chain.key();
+        boolean active = key.equals(selectedKey);
+        List<ProxyNode> hops = store.resolveChainHops(chain.hopKeys);
+        String subtitle = chainSubtitle(chain, hops);
+        View edit =
+                list.action(
+                        R.drawable.ic_edit,
+                        getString(R.string.edit_node_desc, chain.name),
+                        active,
+                        () -> GroupEditors.showProxyChainEditor(this, chain));
+        LinearLayout row =
+                list.selectableRow(
+                        active ? R.drawable.ic_check : R.drawable.ic_link,
+                        chain.name.isEmpty() ? subtitle : chain.name,
+                        subtitle,
+                        null,
+                        edit,
+                        active,
+                        () -> selectAndMaybeSwitch(TunnelTarget.ResolvedTarget.ofChain(chain, hops), active));
+        row.setStateDescription(getString(active ? R.string.state_selected : R.string.state_unselected));
+        attachDeleteLongPress(row, () -> confirmDeleteProxyChain(chain));
+    }
+
+    private String chainSubtitle(TunnelTarget.ProxyChain chain, List<ProxyNode> hops) {
+        String summary = chain.summary(hops);
+        if (!summary.isEmpty() && !summary.equals(chain.name)) return summary;
+        int count = hops.isEmpty() ? chain.hopKeys.size() : hops.size();
+        String hopsLabel = getString(R.string.proxy_chain_hops_count, count);
+        if (hops.isEmpty()) return hopsLabel;
+        StringBuilder protos = new StringBuilder();
+        for (int i = 0; i < hops.size(); i++) {
+            if (i > 0) protos.append(" → ");
+            protos.append(hops.get(i).protocol);
+        }
+        return hopsLabel + " · " + protos;
+    }
+
+    private void selectAndMaybeSwitch(TunnelTarget.ResolvedTarget target, boolean active) {
+        if (active && isNodeInUse(target.key)) return;
+        boolean shouldSwitch = isConnectionInProgress();
+        store.selectKey(target.key);
+        feedback();
+        if (shouldSwitch) {
+            switchToTarget(target);
+        } else {
+            if (TunnelService.phase != TunnelService.Phase.STOPPING) {
+                TunnelService.publish(TunnelService.Phase.IDLE, "");
+            }
+            render();
+        }
+    }
+
+    private void renderNodeRow(ProxyNode node, String selectedKey) {
+        boolean active = node.key.equals(selectedKey);
         View edit = list.action(R.drawable.ic_edit, getString(R.string.edit_node_desc, node.name), active, () -> nodeInfo(node));
         LinearLayout row =
                 list.selectableRow(
@@ -513,26 +678,45 @@ public final class MainActivity extends AppScreen {
                         latency.result(node.key),
                         edit,
                         active,
-                        () -> {
-                            if (active && isNodeInUse(node.key)) return;
-                            boolean shouldSwitch = isConnectionInProgress();
-                            store.select(node.key);
-                            feedback();
-                            if (shouldSwitch) {
-                                switchToNode(node);
-                            } else {
-                                if (TunnelService.phase != TunnelService.Phase.STOPPING) {
-                                    TunnelService.publish(TunnelService.Phase.IDLE, "");
-                                }
-                                render();
-                            }
-                        });
+                        () -> selectAndMaybeSwitch(TunnelTarget.ResolvedTarget.ofNode(node), active));
         android.widget.TextView chip = list.lastValueChip();
         if (chip != null) {
             latencyChips.computeIfAbsent(node.key, k -> new java.util.ArrayList<>()).add(chip);
         }
         row.setStateDescription(getString(active ? R.string.state_selected : R.string.state_unselected));
         attachDeleteLongPress(row, () -> confirmDeleteNode(node));
+    }
+
+    void confirmDeleteBalancer(TunnelTarget.Balancer bal) {
+        if (!canDeleteNode(bal.key())) return;
+        confirm(
+                getString(R.string.balancer_delete_title),
+                bal.name,
+                getString(R.string.delete),
+                () -> {
+                    if (!canDeleteNode(bal.key())) return;
+                    store.removeBalancer(bal.id);
+                    syncTunnelAfterNodeRemoval();
+                    feedback();
+                    toast(getString(R.string.balancer_deleted));
+                    render();
+                });
+    }
+
+    void confirmDeleteProxyChain(TunnelTarget.ProxyChain chain) {
+        if (!canDeleteNode(chain.key())) return;
+        confirm(
+                getString(R.string.proxy_chain_delete_title),
+                chain.name,
+                getString(R.string.delete),
+                () -> {
+                    if (!canDeleteNode(chain.key())) return;
+                    store.removeProxyChain(chain.id);
+                    syncTunnelAfterNodeRemoval();
+                    feedback();
+                    toast(getString(R.string.proxy_chain_deleted));
+                    render();
+                });
     }
 
     private void attachDeleteLongPress(View target, Runnable onDelete) {
@@ -602,24 +786,35 @@ public final class MainActivity extends AppScreen {
         return TunnelService.busy() || startRequested || pendingNode != null;
     }
 
-    private boolean isConnectionInProgress() {
+    boolean isConnectionInProgress() {
         return TunnelService.hasActiveConnection() || startRequested || pendingNode != null;
     }
 
-    private void switchToNode(ProxyNode node) {
-        pendingNode = node.key;
-        pendingNodeName = node.name;
+    void switchToTarget(TunnelTarget.ResolvedTarget target) {
+        pendingNode = target.key;
+        pendingNodeName = target.title;
         render();
-        requestConnection(node);
+        requestConnection(target.key, target.title);
     }
 
-    private boolean isNodeInUse(String key) {
+    private void switchToNode(ProxyNode node) {
+        switchToTarget(TunnelTarget.ResolvedTarget.ofNode(node));
+    }
+
+    boolean isNodeInUse(String key) {
         if (key == null || !isTunnelActive()) return false;
         if (key.equals(pendingNode)) return true;
         if (key.equals(TunnelService.activeNodeKey)) return true;
+        if (TunnelService.activeNodeKey != null
+                && (TunnelTarget.isChainKey(TunnelService.activeNodeKey)
+                        || TunnelTarget.isBalancerKey(TunnelService.activeNodeKey))) {
+            TunnelTarget.ResolvedTarget activeTarget =
+                    store.resolveTarget(TunnelService.activeNodeKey);
+            if (activeTarget != null && activeTarget.usesNodeKey(key)) return true;
+        }
         if (startRequested || TunnelService.activeNodeKey == null) {
-            ProxyNode selected = store.selected();
-            if (selected != null && key.equals(selected.key)) return true;
+            String selKey = store.selectedKey();
+            if (key.equals(selKey)) return true;
             if (key.equals(selectedNodeKey)) return true;
         }
         return false;
@@ -733,9 +928,9 @@ public final class MainActivity extends AppScreen {
 
     private void syncTunnelAfterNodeRemoval() {
         if (isTunnelActive()) return;
-        ProxyNode nextSelected = store.selected();
+        String nextSelected = store.selectedKey();
         if ((selectedNodeKey != null
-                        && (nextSelected == null || !selectedNodeKey.equals(nextSelected.key)))
+                        && (nextSelected == null || !selectedNodeKey.equals(nextSelected)))
                 || nextSelected == null) {
             TunnelService.publish(TunnelService.Phase.IDLE, "");
         }
@@ -795,7 +990,7 @@ public final class MainActivity extends AppScreen {
         latency.measure(nodes, "HTTPS".equals(store.preferences.getString("method", "TCP")));
     }
 
-    private void renderHeroCard(ProxyNode selected) {
+    private void renderHeroCard(TunnelTarget.ResolvedTarget selected) {
         if (heroHost == null || isFinishing() || isDestroyed()) return;
         ConnectionVisual visual =
                 ConnectionVisual.of(
@@ -826,31 +1021,47 @@ public final class MainActivity extends AppScreen {
             else if (selected == null) {
                 toggle.setChecked(false);
                 openAdd();
-            } else requestConnection(selected);
+            } else requestConnection(selected.key, selected.title);
         };
         toggle.setOnClickListener(v -> connect.run());
         Runnable recheck =
                 () ->
                         startService(
                                 new Intent(this, TunnelService.class).setAction(TunnelService.CHECK));
+        String subtitle = null;
+        if (selected != null) {
+            if (selected.kind == TunnelTarget.Kind.NODE) {
+                subtitle = selected.node.description();
+            } else if (selected.kind == TunnelTarget.Kind.CHAIN) {
+                subtitle = chainSubtitle(selected.chain, selected.hops);
+            } else {
+                String strat = GroupEditors.strategyLabel(this, selected.balancer.strategy);
+                String sub =
+                        selected.key.equals(TunnelService.activeNodeKey)
+                                        && !TunnelService.activeSubNodeName.isEmpty()
+                                ? TunnelService.activeSubNodeName
+                                : getString(R.string.balancer_members_count, selected.members.size());
+                subtitle = strat + " · " + sub;
+            }
+        }
         list.connection(
                 heroHost,
                 visual,
-                selected == null ? getString(R.string.no_node_selected) : displayName(selected),
-                selected == null ? null : selected.description(),
+                selected == null ? getString(R.string.no_node_selected) : selected.title,
+                subtitle,
                 toggle,
                 recheck,
                 selected == null ? this::openAdd : null);
     }
 
     private void refreshHero() {
-        if (tab == R.id.home_tab && heroHost != null) renderHeroCard(heroNode);
+        if (tab == R.id.home_tab && heroHost != null) renderHeroCard(heroTarget);
         else render();
     }
 
-    private void requestConnection(ProxyNode node) {
-        pendingNode = node.key;
-        pendingNodeName = node.name;
+    private void requestConnection(String key, String name) {
+        pendingNode = key;
+        pendingNodeName = name;
         try {
             Intent intent = VpnService.prepare(this);
             if (intent == null) startVpn();
@@ -927,7 +1138,7 @@ public final class MainActivity extends AppScreen {
                         String.join(getString(R.string.config_summary_separator), parts));
     }
 
-    private void handleConfigScan(String raw) {
+    void handleConfigScan(String raw) {
         if (!canChangeTunnel()) return;
         String candidate = raw == null ? "" : raw.trim();
         if (candidate.regionMatches(true, 0, "shadowrocket://config/add/", 0, 26)) {
@@ -1048,7 +1259,8 @@ public final class MainActivity extends AppScreen {
                     io.execute(
                             () -> {
                                 try {
-                                    RouteProfile.RemoteConfig remote = RouteProfile.fetch(rawUrl);
+                                    RouteProfile.RemoteConfig remote =
+                                            RouteProfile.fetch(getApplicationContext(), rawUrl);
                                     String finalName =
                                             customName.isEmpty()
                                                     ? remote.name
@@ -1144,7 +1356,8 @@ public final class MainActivity extends AppScreen {
         io.execute(
                 () -> {
                     try {
-                        RouteProfile.RemoteConfig remote = RouteProfile.fetch(file.url);
+                        RouteProfile.RemoteConfig remote =
+                                RouteProfile.fetch(getApplicationContext(), file.url);
                         runOnUiThread(
                                 () -> {
                                     if (isDestroyed() || isFinishing() || !canChangeTunnel()) return;

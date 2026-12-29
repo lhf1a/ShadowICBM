@@ -218,10 +218,21 @@ final class ProxyNode {
         return protoCode + " / " + netLabel + mode + enc + scv;
     }
 
+    JsonObject outboundCopy() {
+        return outbound.deepCopy();
+    }
+
     String config() {
+        return buildGroupConfig(array(array(outbound)), null);
+    }
+
+    static String buildGroupConfig(JsonArray clientChains, String groupType) {
         JsonObject proxyGroup = new JsonObject();
         proxyGroup.addProperty("client_group", "PROXY");
-        proxyGroup.add("client_chains", array(array(outbound)));
+        if (groupType != null && !groupType.isEmpty()) {
+            proxyGroup.addProperty("type", groupType);
+        }
+        proxyGroup.add("client_chains", clientChains);
 
         JsonObject directProto = new JsonObject();
         directProto.addProperty("type", "direct");

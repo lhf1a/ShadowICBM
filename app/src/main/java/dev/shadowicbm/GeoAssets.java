@@ -13,10 +13,12 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -425,7 +427,8 @@ final class GeoAssets {
         }
     }
 
-    private static void downloadToFile(String url, File target, int maxBytes) throws IOException {
+    private static void downloadToFile(Context context, String url, File target, int maxBytes)
+            throws IOException {
         URI uri = RouteProfile.stripFragment(RouteProfile.configAddress(url));
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
@@ -435,6 +438,7 @@ final class GeoAssets {
                 connection.setReadTimeout(20000);
                 connection.setRequestProperty("User-Agent", RouteProfile.CLASH_USER_AGENT);
                 connection.setRequestProperty("Accept", "*/*");
+                DeviceHwid.applyHeaders(context, connection);
                 int code = connection.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String to = connection.getHeaderField("Location");
@@ -494,10 +498,10 @@ final class GeoAssets {
         if (!dir.exists() && !dir.mkdirs()) return;
 
         if (profile.geoipUrl() != null) {
-            syncDat(dir, "geoip", profile.geoipUrl(), true, forceRefresh);
+            syncDat(context, dir, "geoip", profile.geoipUrl(), true, forceRefresh);
         }
         if (profile.geositeUrl() != null) {
-            syncDat(dir, "geosite", profile.geositeUrl(), false, forceRefresh);
+            syncDat(context, dir, "geosite", profile.geositeUrl(), false, forceRefresh);
         }
 
         int count = 0;
@@ -507,8 +511,8 @@ final class GeoAssets {
             if (!forceRefresh && target.exists() && target.length() > 0) continue;
             File tmp = new File(dir, target.getName() + ".tmp");
             try {
-                downloadToFile(rp.url, tmp, MAX_PROVIDER_BYTES);
-                if (!"mrs".equals(rp.shoesFormat) && looksLikeHtml(tmp)) {
+                downloadToFile(context, rp.url, tmp, MAX_PROVIDER_BYTES);
+                if (!"mrs".equals(rp.shoesFormat) && !"srs".equals(rp.shoesFormat) && looksLikeHtml(tmp)) {
                     tmp.delete();
                     continue;
                 }
@@ -521,13 +525,76 @@ final class GeoAssets {
         }
     }
 
+    static String routeLinkExt(String shoesFormat) {
+        if ("srs".equals(shoesFormat)) return ".srs";
+        if ("singbox_json".equals(shoesFormat)) return ".json";
+        if ("mrs".equals(shoesFormat)) return ".mrs";
+        if ("mihomo_yaml".equals(shoesFormat)) return ".yaml";
+        return ".txt";
+    }
+
+    static void syncRouteLink(Context context, NodeStore.RouteLink link) throws IOException {
+        if (context == null || link == null) throw new IOException("Invalid route link");
+        File dir = cacheDir(context);
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Unable to create cache directory");
+        }
+        String ext = routeLinkExt(link.format);
+        File target = cacheFile(dir, "rlink", link.url, ext);
+        File tmp = new File(dir, target.getName() + ".tmp");
+        try {
+            downloadToFile(context, link.url, tmp, MAX_PROVIDER_BYTES);
+            boolean binary = "mrs".equals(link.format) || "srs".equals(link.format);
+            if (!binary && looksLikeHtml(tmp)) {
+                tmp.delete();
+                throw new IOException(
+                        NodeLinks.tr(
+                                "URL returned an HTML page instead of a rule set",
+                                "链接返回了 HTML 页面，而非有效规则集"));
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.delete();
+                throw new IOException("Unable to save rule set cache");
+            }
+        } catch (IOException e) {
+            tmp.delete();
+            throw e;
+        } catch (RuntimeException e) {
+            tmp.delete();
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
+    static void syncRouteLinks(
+            Context context, List<NodeStore.RouteLink> links, boolean forceRefresh) {
+        if (context == null || links == null || links.isEmpty()) return;
+        File dir = cacheDir(context);
+        if (!dir.exists() && !dir.mkdirs()) return;
+        int count = 0;
+        for (NodeStore.RouteLink link : links) {
+            if (!link.enabled) continue;
+            if (++count > MAX_PROVIDERS) break;
+            File target = cacheFile(dir, "rlink", link.url, routeLinkExt(link.format));
+            if (!forceRefresh && target.exists() && target.length() > 0) continue;
+            try {
+                syncRouteLink(context, link);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     private static void syncDat(
-            File dir, String prefix, String url, boolean isGeoIp, boolean forceRefresh) {
+            Context context,
+            File dir,
+            String prefix,
+            String url,
+            boolean isGeoIp,
+            boolean forceRefresh) {
         File target = cacheFile(dir, prefix, url, ".dat");
         if (!forceRefresh && target.exists() && target.length() > 0) return;
         File tmp = new File(dir, target.getName() + ".tmp");
         try {
-            downloadToFile(url, tmp, MAX_SYNC_DAT_BYTES);
+            downloadToFile(context, url, tmp, MAX_SYNC_DAT_BYTES);
             Set<String> categories = scanDatCategories(tmp, isGeoIp);
             if (categories.isEmpty()) {
                 tmp.delete();
@@ -543,6 +610,14 @@ final class GeoAssets {
 
     static RouteProfile.ExternalRules resolve(
             Context context, RouteProfile profile, String geoipCnPath) {
+        return resolve(context, profile, geoipCnPath, Collections.emptyList());
+    }
+
+    static RouteProfile.ExternalRules resolve(
+            Context context,
+            RouteProfile profile,
+            String geoipCnPath,
+            List<NodeStore.RouteLink> customLinks) {
         if (context == null || profile == null) {
             return RouteProfile.ExternalRules.cnOnly(geoipCnPath);
         }
@@ -594,12 +669,31 @@ final class GeoAssets {
             }
         }
 
+        List<RouteProfile.RouteLinkRule> resolvedLinks = new ArrayList<>();
+        if (customLinks != null) {
+            int linkCount = 0;
+            for (NodeStore.RouteLink link : customLinks) {
+                if (!link.enabled) continue;
+                if (++linkCount > MAX_PROVIDERS) break;
+                File f = cacheFile(dir, "rlink", link.url, routeLinkExt(link.format));
+                if (f.isFile() && f.length() > 0) {
+                    resolvedLinks.add(
+                            new RouteProfile.RouteLinkRule(
+                                    f.getAbsolutePath(),
+                                    link.format,
+                                    link.behavior,
+                                    link.policy));
+                }
+            }
+        }
+
         return new RouteProfile.ExternalRules(
                 geoipCnPath,
                 geoipDatPath,
                 geoipCodes,
                 geositeDatPath,
                 geositeCodes,
-                providers);
+                providers,
+                resolvedLinks);
     }
 }

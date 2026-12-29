@@ -63,10 +63,41 @@ final class LibraryPages {
                     .setStateDescription(str(selected ? R.string.config_state_active : R.string.state_unselected));
         }
         page.note(str(R.string.config_footer_note));
+        List<NodeStore.RouteLink> routeLinks = store.routeLinks();
+        if (!routeLinks.isEmpty()) {
+            page.heading(str(R.string.route_links_heading));
+            page.group();
+            for (NodeStore.RouteLink link : routeLinks) {
+                MaterialSwitch toggle = new MaterialSwitch(activity);
+                toggle.setContentDescription(link.name);
+                toggle.setChecked(link.enabled);
+                toggle.setOnCheckedChangeListener(
+                        (btn, on) -> {
+                            ((MaterialSwitch) btn)
+                                    .setThumbIconDrawable(
+                                            on ? activity.getDrawable(R.drawable.ic_check) : null);
+                            store.setRouteLinkEnabled(link.id, on);
+                            activity.feedback();
+                        });
+                String sub = link.policy + " · " + link.format + " · " + link.url;
+                page.row(
+                        R.drawable.ic_rules,
+                        link.name,
+                        sub,
+                        null,
+                        toggle,
+                        () -> GroupEditors.showRouteLinkDetailDialog(activity, link));
+            }
+        }
         page.supportingPane();
         page.heading(str(R.string.config_management));
         page.group();
         page.link(R.drawable.ic_link, str(R.string.config_add_by_url), null, activity::addConfigByUrl);
+        page.link(
+                R.drawable.ic_rules,
+                str(R.string.route_link_add),
+                null,
+                () -> GroupEditors.showAddRouteLinkDialog(activity, null, null, null, false));
         page.link(R.drawable.ic_import_file, str(R.string.config_import_local), null, activity::pickConfig);
         page.link(R.drawable.ic_rules, str(R.string.test_rule), null, () -> testRule(current));
         page.link(R.drawable.ic_reset, str(R.string.restore_default_config), null, () -> {
@@ -308,6 +339,26 @@ final class LibraryPages {
         page.link(R.drawable.ic_language, str(R.string.settings_language), langLabel, () ->
                 activity.choose(str(R.string.settings_language), langLabels, langLabel, i ->
                         ClientApp.applyLanguage(langKeys[i])));
+        boolean hwidOn = DeviceHwid.isEnabled(prefs);
+        String hwidValue = DeviceHwid.getOrCreate(activity);
+        MaterialSwitch hwidSwitch = new MaterialSwitch(activity);
+        hwidSwitch.setContentDescription(str(R.string.hwid_send_title));
+        hwidSwitch.setChecked(hwidOn);
+        hwidSwitch.setOnCheckedChangeListener(
+                (button, checked) -> {
+                    ((MaterialSwitch) button)
+                            .setThumbIconDrawable(
+                                    checked ? activity.getDrawable(R.drawable.ic_check) : null);
+                    DeviceHwid.setEnabled(prefs, checked);
+                    activity.feedback();
+                    activity.render();
+                });
+        page.row(R.drawable.ic_vpn_key, str(R.string.hwid_send_title), null, null, hwidSwitch, hwidSwitch::toggle);
+        page.linkWithSubtitle(
+                R.drawable.ic_info,
+                str(R.string.hwid_device_title),
+                hwidValue,
+                () -> showHwidDialog(hwidValue));
         page.heading(str(R.string.settings_tunnel));
         page.group();
         String dns = prefs.getString("dns", TunnelService.DEFAULT_DNS);
@@ -409,6 +460,31 @@ final class LibraryPages {
                                         (d, w) -> openUrl(str(R.string.about_license_url)))
                                 .setPositiveButton(R.string.done, null)
                                 .show());
+    }
+
+    private void showHwidDialog(String hwid) {
+        new MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.hwid_device_title)
+                .setMessage(str(R.string.hwid_dialog_body, hwid))
+                .setNeutralButton(
+                        R.string.hwid_reset,
+                        (d, w) -> {
+                            DeviceHwid.reset(activity);
+                            activity.toast(str(R.string.hwid_reset_done));
+                            activity.render();
+                        })
+                .setNegativeButton(
+                        R.string.hwid_copy,
+                        (d, w) -> {
+                            ClipboardManager clipboard =
+                                    activity.getSystemService(ClipboardManager.class);
+                            if (clipboard != null) {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("HWID", hwid));
+                            }
+                            activity.toast(str(R.string.hwid_copied));
+                        })
+                .setPositiveButton(R.string.done, null)
+                .show();
     }
 
     private void openUrl(String url) {

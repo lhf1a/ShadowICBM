@@ -1,5 +1,7 @@
 package dev.shadowicbm;
 
+import android.content.Context;
+
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -106,6 +108,10 @@ final class SubscriptionFeed {
     }
 
     static SubscriptionFeed fetch(String url) throws IOException {
+        return fetch(null, url);
+    }
+
+    static SubscriptionFeed fetch(Context context, String url) throws IOException {
         URI uri = RouteProfile.stripFragment(address(url));
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
@@ -115,6 +121,7 @@ final class SubscriptionFeed {
                 connection.setReadTimeout(15000);
                 connection.setRequestProperty("User-Agent", RouteProfile.SHADOWROCKET_USER_AGENT);
                 connection.setRequestProperty("Accept", "*/*");
+                DeviceHwid.applyHeaders(context, connection);
                 int code = connection.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String to = connection.getHeaderField("Location");

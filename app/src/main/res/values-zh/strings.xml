@@ -401,4 +401,79 @@
     <string name="store_sub_removed_active_node">订阅已移除当前节点，请先断开 VPN 再更新</string>
     <string name="store_node_missing">原节点已不存在，请返回重试</string>
     <string name="store_duplicate_node">已存在相同连接参数的节点</string>
+
+    <!-- HWID -->
+    <string name="hwid_send_title">发送设备 HWID</string>
+    <string name="hwid_device_title">设备 HWID</string>
+    <string name="hwid_dialog_body">当前设备 HWID：\n%1$s\n\n开启后，订阅与远程配置请求将附带 x-hwid、x-device-os、x-ver-os 与 x-device-model 请求头。</string>
+    <string name="hwid_copy">复制</string>
+    <string name="hwid_copied">已复制 HWID 到剪贴板</string>
+    <string name="hwid_reset">重置 HWID</string>
+    <string name="hwid_reset_done">已重新生成 HWID</string>
+
+    <!-- Remote Route Links -->
+    <string name="route_links_heading">远程路由规则链接</string>
+    <string name="route_link_add">通过链接添加路由规则</string>
+    <string name="route_link_url_hint">规则集链接 URL</string>
+    <string name="route_link_url_helper">支持 .srs、.mrs、sing-box .json、Clash .yaml 与纯文本规则列表</string>
+    <string name="route_link_name_hint">规则名称（可选）</string>
+    <string name="route_link_policy_label">匹配策略</string>
+    <string name="route_link_behavior_label">规则类型</string>
+    <string name="route_link_behavior_auto">自动检测</string>
+    <string name="route_link_policy_proxy">代理（PROXY）</string>
+    <string name="route_link_policy_direct">直连（DIRECT）</string>
+    <string name="route_link_policy_reject">拒绝（REJECT）</string>
+    <string name="route_link_added">已添加路由规则 %1$s</string>
+    <string name="route_link_updated">已更新路由规则 %1$s</string>
+    <string name="route_link_deleted">已删除路由规则</string>
+    <string name="route_link_download_failed">规则集下载失败，请检查链接和网络。</string>
+    <string name="route_link_detail_body">策略：%1$s\n格式：%2$s\n状态：%3$s\n链接：%4$s</string>
+    <string name="route_link_change_policy">更改策略</string>
+    <string name="route_link_delete_title">删除此路由规则？</string>
+
+    <!-- Proxy Chains -->
+    <string name="proxy_chains">代理链</string>
+    <string name="proxy_chain_create">新建代理链</string>
+    <string name="proxy_chain_edit">编辑代理链</string>
+    <string name="proxy_chain_name_hint">代理链名称（可选）</string>
+    <string name="proxy_chain_hop_label">第 %1$d 跳</string>
+    <string name="proxy_chain_hop_entry">第 1 跳（入口）</string>
+    <string name="proxy_chain_hop_exit">第 %1$d 跳（出口）</string>
+    <string name="proxy_chain_add_hop">添加一跳</string>
+    <string name="proxy_chain_select_node">选择节点</string>
+    <string name="proxy_chain_need_two_nodes">请先添加至少 2 个节点，再创建代理链。</string>
+    <string name="proxy_chain_saved">代理链已保存</string>
+    <string name="proxy_chain_deleted">代理链已删除</string>
+    <string name="proxy_chain_delete_title">删除此代理链？</string>
+    <string name="proxy_chain_hops_count">%1$d 跳</string>
+    <string name="proxy_chain_tile_empty">创建</string>
+    <string name="proxy_chain_tile_count">%1$d 条</string>
+
+    <!-- Balancers -->
+    <string name="balancers">负载均衡</string>
+    <string name="balancer_create">新建负载均衡</string>
+    <string name="balancer_edit">编辑负载均衡</string>
+    <string name="balancer_name_hint">负载均衡名称</string>
+    <string name="balancer_strategy_label">均衡策略</string>
+    <string name="balancer_strategy_lowest_delay">最低延迟</string>
+    <string name="balancer_strategy_failover">故障转移</string>
+    <string name="balancer_strategy_round_robin">轮询均衡</string>
+    <string name="balancer_scope_label">节点范围</string>
+    <string name="balancer_scope_all">全部节点</string>
+    <string name="balancer_scope_local">本地节点</string>
+    <string name="balancer_scope_custom">自选节点（%1$d 个）</string>
+    <string name="balancer_pick_members">选择成员节点</string>
+    <string name="balancer_interval_label">定时重测</string>
+    <string name="balancer_interval_off">关闭</string>
+    <string name="balancer_interval_min">每 %1$d 分钟</string>
+    <string name="balancer_need_nodes">请先添加至少 1 个节点，再创建负载均衡。</string>
+    <string name="balancer_need_custom_nodes">请至少选择 1 个成员节点</string>
+    <string name="balancer_saved">负载均衡已保存</string>
+    <string name="balancer_deleted">负载均衡已删除</string>
+    <string name="balancer_delete_title">删除此负载均衡？</string>
+    <string name="balancer_no_members">负载均衡没有可用成员节点</string>
+    <string name="balancer_selecting_node">正在探测并选择最优节点</string>
+    <string name="balancer_members_count">%1$d 个节点</string>
+    <string name="balancer_tile_empty">创建</string>
+    <string name="balancer_tile_count">%1$d 个</string>
 </resources>

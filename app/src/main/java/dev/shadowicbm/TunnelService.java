@@ -77,13 +77,18 @@ public final class TunnelService extends VpnService {
     static String detail = "";
     static volatile String nodeName = "";
     static volatile String activeNodeKey;
+    static volatile String activeSubNodeName = "";
     static volatile boolean switchingNode;
     static final Set<Runnable> listeners = new LinkedHashSet<>();
     private static volatile TunnelService runningInstance;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile long generation;
     private boolean finishing;
-    private volatile ProxyNode activeNode;
+    private volatile TunnelTarget.ResolvedTarget activeTarget;
+    private volatile ProxyNode activeDiagnosticNode;
+    private volatile String activeBaseConfig;
+    private volatile List<NodeStore.RouteLink> activeRouteLinks = java.util.Collections.emptyList();
+    private volatile long activeProbeLatencyMs = -1;
     private RouteProfile activeProfile;
     private String activeMode;
     private volatile String resolverDns;
@@ -94,12 +99,14 @@ public final class TunnelService extends VpnService {
     private volatile Network underlyingNetwork;
     private ConnectivityManager.NetworkCallback networkCallback;
     private Runnable pendingDnsReload;
+    private Runnable pendingBalancerTick;
     private final Object probeLock = new Object();
     private ProbeHandle activeProbe;
     // Accessed exclusively on CORE, including teardown after service destruction.
     private RouteProfile.ExternalRules activeExternal;
     private long shoesHandle;
     private ParcelFileDescriptor tunnel;
+    private volatile boolean tunOpen;
 
     private static final class ProbeHandle {
         private final java.util.concurrent.atomic.AtomicLong serverHandle =
@@ -152,15 +159,15 @@ public final class TunnelService extends VpnService {
     }
 
     private static final class VpnProtector implements ShoesNative.ProtectCallback {
-        private final VpnService service;
+        private final TunnelService service;
 
-        VpnProtector(VpnService service) {
+        VpnProtector(TunnelService service) {
             this.service = service;
         }
 
         @Override
         public boolean protect(int fd) {
-            return service.protect(fd);
+            return !service.tunOpen || service.protect(fd);
         }
     }
 
@@ -202,6 +209,7 @@ public final class TunnelService extends VpnService {
         detail = message;
         if (next == Phase.IDLE || next == Phase.FAILED) {
             activeNodeKey = null;
+            activeSubNodeName = "";
             switchingNode = false;
         } else if (next != Phase.STOPPING && next != Phase.STARTING) {
             switchingNode = false;
@@ -268,9 +276,19 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && CHECK.equals(intent.getAction())) {
-            if ((phase == Phase.UNVERIFIED || phase == Phase.CONNECTED) && activeNode != null)
-                checkExit(generation, activeNode, shouldVibrateOnConnect(phase));
-            else if (!busy()) stopSelf();
+            if ((phase == Phase.UNVERIFIED || phase == Phase.CONNECTED) && activeBaseConfig != null) {
+                TunnelTarget.ResolvedTarget target = activeTarget;
+                if (target != null
+                        && target.kind == TunnelTarget.Kind.BALANCER
+                        && !TunnelTarget.STRATEGY_ROUND_ROBIN.equals(target.balancer.strategy)
+                        && target.members.size() > 1) {
+                    long attempt = generation;
+                    publish(Phase.CHECKING, getString(R.string.balancer_selecting_node));
+                    CORE.execute(() -> rebalanceOnCore(attempt, null, true));
+                } else {
+                    checkExit(generation, shouldVibrateOnConnect(phase), false);
+                }
+            } else if (!busy()) stopSelf();
             return START_NOT_STICKY;
         }
         if (intent != null && STOP.equals(intent.getAction())) {
@@ -305,8 +323,13 @@ public final class TunnelService extends VpnService {
         }
 
         abortActiveProbe();
+        cancelBalancerTimer();
         unregisterNetworkCallback();
-        activeNode = null;
+        activeTarget = null;
+        activeDiagnosticNode = null;
+        activeBaseConfig = null;
+        activeSubNodeName = "";
+        activeProbeLatencyMs = -1;
         activeNodeKey = requestedKey;
         switchingNode = switching;
         long attempt = ++generation;
@@ -320,20 +343,124 @@ public final class TunnelService extends VpnService {
         return START_NOT_STICKY;
     }
 
+    private static final class MemberProbeResult {
+        final ProxyNode node;
+        final long latencyMs;
+
+        MemberProbeResult(ProxyNode node, long latencyMs) {
+            this.node = node;
+            this.latencyMs = latencyMs;
+        }
+    }
+
+    private MemberProbeResult pickBestMember(
+            long attempt,
+            List<ProxyNode> members,
+            String strategy,
+            String excludeKey) {
+        if (members == null || members.isEmpty()) return null;
+        List<ProxyNode> candidates = new ArrayList<>();
+        for (ProxyNode m : members) {
+            if (excludeKey == null || !excludeKey.equals(m.key)) candidates.add(m);
+        }
+        if (candidates.isEmpty()) candidates.addAll(members);
+        if (candidates.size() == 1) return new MemberProbeResult(candidates.get(0), -1);
+
+        initCore(getApplicationContext());
+        String dnsServer = resolverDns;
+
+        if (TunnelTarget.STRATEGY_FAILOVER.equals(strategy)) {
+            for (ProxyNode candidate : candidates) {
+                if (attempt != generation) return null;
+                try {
+                    long ms = measureViaShoes(candidate.config(), "PROXY", dnsServer, PROBE);
+                    if (ms >= 0) return new MemberProbeResult(candidate, ms);
+                } catch (Exception | LinkageError ignored) {
+                }
+            }
+            // TCP fallback so we still prefer a port-reachable candidate (keep latencyMs = -1 so TUN still verifies HTTPS exit)
+            for (ProxyNode candidate : candidates) {
+                if (attempt != generation) return null;
+                try {
+                    long ms = measureNode(getApplicationContext(), candidate, false);
+                    if (ms >= 0) return new MemberProbeResult(candidate, -1);
+                } catch (Exception | LinkageError ignored) {
+                }
+            }
+            return new MemberProbeResult(candidates.get(0), -1);
+        }
+
+        // Lowest delay: concurrent bounded HTTPS probe across members
+        java.util.concurrent.Semaphore permits = new java.util.concurrent.Semaphore(4);
+        java.util.List<java.util.concurrent.Future<MemberProbeResult>> futures = new ArrayList<>();
+        for (ProxyNode candidate : candidates) {
+            futures.add(
+                    PROBES.submit(
+                            () -> {
+                                boolean acquired = false;
+                                try {
+                                    permits.acquire();
+                                    acquired = true;
+                                    if (attempt != generation) return null;
+                                    long ms =
+                                            measureViaShoes(
+                                                    candidate.config(), "PROXY", dnsServer, PROBE);
+                                    return ms >= 0 ? new MemberProbeResult(candidate, ms) : null;
+                                } catch (Exception | LinkageError ignored) {
+                                    return null;
+                                } finally {
+                                    if (acquired) permits.release();
+                                }
+                            }));
+        }
+        MemberProbeResult best = null;
+        for (java.util.concurrent.Future<MemberProbeResult> f : futures) {
+            if (attempt != generation) {
+                for (java.util.concurrent.Future<MemberProbeResult> rem : futures) rem.cancel(true);
+                return null;
+            }
+            try {
+                MemberProbeResult r = f.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                if (r != null && (best == null || r.latencyMs < best.latencyMs)) {
+                    best = r;
+                }
+            } catch (Exception ignored) {
+                f.cancel(true);
+            }
+        }
+        if (best != null) return best;
+
+        // TCP fallback when all HTTPS probes fail (keep latencyMs = -1 so TUN still verifies HTTPS exit)
+        ProxyNode tcpBest = null;
+        long tcpBestMs = Long.MAX_VALUE;
+        for (ProxyNode candidate : candidates) {
+            if (attempt != generation) return null;
+            try {
+                long ms = measureNode(getApplicationContext(), candidate, false);
+                if (ms >= 0 && ms < tcpBestMs) {
+                    tcpBest = candidate;
+                    tcpBestMs = ms;
+                }
+            } catch (Exception | LinkageError ignored) {
+            }
+        }
+        return new MemberProbeResult(tcpBest != null ? tcpBest : candidates.get(0), -1);
+    }
+
     private void connectOnCore(long attempt, String requestedKey, boolean switching) {
         if (attempt != generation) return;
-        closeCore();
-        if (attempt != generation) return;
 
-        final ProxyNode node;
+        final TunnelTarget.ResolvedTarget target;
+        final List<NodeStore.RouteLink> routeLinks;
         try (NodeStore store = new NodeStore(this)) {
-            node = store.findNode(requestedKey);
-            if (node == null) {
+            target = store.resolveTarget(requestedKey);
+            if (target == null) {
+                closeCore();
                 fail(attempt, getString(R.string.tunnel_selected_node_changed));
                 return;
             }
-            activeNode = node;
-            nodeName = node.name;
+            activeTarget = target;
+            nodeName = target.title;
             activeProfile = RouteProfile.parse(store.activeConfig().body);
             activeMode = store.preferences.getString("route", RouteProfile.CONFIG);
             mtu = store.preferences.getInt("mtu", 1500);
@@ -341,27 +468,84 @@ public final class TunnelService extends VpnService {
             resolverDns = resolveLocalDns(this, dns);
             geoipCnPath = new File(getFilesDir(), "geoip-cn.srs").getAbsolutePath();
             probePolicy = activeProfile.policyFor("www.gstatic.com", activeMode);
+            routeLinks = store.enabledRouteLinks();
+            activeRouteLinks = routeLinks;
         } catch (IllegalArgumentException e) {
+            closeCore();
             fail(attempt, getString(R.string.tunnel_invalid_route_config, e.getMessage()));
             return;
         } catch (RuntimeException e) {
+            closeCore();
             fail(attempt, diagnostic(e, false));
             return;
         }
         if (attempt != generation) return;
+
+        String baseConfig;
+        ProxyNode diagNode;
+        String subNode = "";
+        long preMeasuredMs = -1;
+        try {
+            if (target.kind == TunnelTarget.Kind.NODE) {
+                baseConfig = target.node.config();
+                diagNode = target.node;
+            } else if (target.kind == TunnelTarget.Kind.CHAIN) {
+                baseConfig = TunnelTarget.ProxyChain.buildConfig(target.hops);
+                diagNode = target.hops.get(0);
+            } else {
+                if (target.members.isEmpty()) {
+                    closeCore();
+                    fail(attempt, getString(R.string.balancer_no_members));
+                    return;
+                }
+                if (TunnelTarget.STRATEGY_ROUND_ROBIN.equals(target.balancer.strategy)) {
+                    baseConfig = TunnelTarget.Balancer.buildRoundRobinConfig(target.members);
+                    diagNode = target.members.get(0);
+                } else {
+                    String selectingMsg = getString(R.string.balancer_selecting_node);
+                    main.post(() -> {
+                        if (attempt == generation) publish(Phase.STARTING, selectingMsg);
+                    });
+                    // Probe while an existing TUN (if switching) is still up so shoes's
+                    // socket protector stays valid for standalone HTTPS probes.
+                    MemberProbeResult picked =
+                            pickBestMember(attempt, target.members, target.balancer.strategy, null);
+                    if (attempt != generation || picked == null) return;
+                    baseConfig = picked.node.config();
+                    diagNode = picked.node;
+                    subNode = picked.node.name;
+                    preMeasuredMs = picked.latencyMs;
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            closeCore();
+            fail(attempt, e.getMessage());
+            return;
+        }
+        if (attempt != generation) return;
+
+        closeCore();
+        if (attempt != generation) return;
+
+        activeBaseConfig = baseConfig;
+        activeDiagnosticNode = diagNode;
+        activeSubNodeName = subNode;
+        activeProbeLatencyMs = preMeasuredMs;
+
         if (switching) {
-            String switchMsg = getString(R.string.tunnel_switching_to, node.name);
+            String switchMsg = getString(R.string.tunnel_switching_to, target.title);
             main.post(() -> {
                 if (attempt == generation) publish(Phase.STARTING, switchMsg);
             });
         }
+        String logLabel = subNode.isEmpty() ? target.title : target.title + " → " + subNode;
         event(
                 "代理",
                 getString(
                         switching ? R.string.tunnel_log_switching : R.string.tunnel_log_connecting,
-                        node.name,
+                        logLabel,
                         MainActivity.routeLabel(this, activeMode)));
-        establish(attempt, node);
+        establish(attempt, target.title, baseConfig, preMeasuredMs);
     }
 
     private static boolean initialized;
@@ -633,7 +817,7 @@ public final class TunnelService extends VpnService {
         });
     }
 
-    private void checkExit(long attempt, ProxyNode node, boolean vibrateOnConnect) {
+    private void checkExit(long attempt, boolean vibrateOnConnect, boolean allowAutoFailover) {
         if (probePolicy.equals("REJECT")) {
             String reason = getString(R.string.tunnel_probe_rejected);
             event("代理", reason);
@@ -642,6 +826,8 @@ public final class TunnelService extends VpnService {
                     .notify(NOTIFICATION, notification(getString(R.string.notification_exit_blocked)));
             return;
         }
+        String baseConfig = activeBaseConfig;
+        if (baseConfig == null) return;
         abortActiveProbe();
         ProbeHandle handle = new ProbeHandle();
         synchronized (probeLock) {
@@ -650,31 +836,37 @@ public final class TunnelService extends VpnService {
         publish(Phase.CHECKING, getString(R.string.tunnel_checking_site));
         getSystemService(NotificationManager.class)
                 .notify(NOTIFICATION, notification(getString(R.string.state_checking_exit)));
-        String baseConfig = node.config();
         boolean direct = probePolicy.equals("DIRECT");
         String policy = direct ? "DIRECT" : "PROXY";
         String dnsServer = resolverDns;
+        String label =
+                activeSubNodeName.isEmpty() ? nodeName : nodeName + " → " + activeSubNodeName;
+        ProxyNode diagNode = activeDiagnosticNode;
         PROBES.execute(
                 () ->
                         probe(
                                 attempt,
-                                node,
+                                label,
+                                diagNode,
                                 baseConfig,
                                 policy,
                                 dnsServer,
                                 direct,
                                 vibrateOnConnect,
+                                allowAutoFailover,
                                 handle));
     }
 
     private void probe(
             long attempt,
-            ProxyNode node,
+            String label,
+            ProxyNode diagNode,
             String baseConfig,
             String policy,
             String dnsServer,
             boolean direct,
             boolean vibrateOnConnect,
+            boolean allowAutoFailover,
             ProbeHandle handle) {
         if (attempt != generation || handle.cancelled) return;
         try {
@@ -682,9 +874,10 @@ public final class TunnelService extends VpnService {
             // can abort the probe and tear down the real TUN immediately.
             long ms = measureViaShoes(baseConfig, policy, dnsServer, PROBE, handle);
             if (ms < 0) throw new IOException("probe failed");
+            activeProbeLatencyMs = ms;
             main.post(() -> {
                 if (attempt != generation || handle.cancelled) return;
-                event("代理", getString(R.string.tunnel_log_exit_probe_ms, node.name, ms));
+                event("代理", getString(R.string.tunnel_log_exit_probe_ms, label, ms));
                 publish(Phase.CONNECTED, getString(R.string.tunnel_exit_probe_ms, ms));
                 if (vibrateOnConnect) vibrateConnected();
                 getSystemService(NotificationManager.class)
@@ -695,13 +888,26 @@ public final class TunnelService extends VpnService {
             if (BuildConfig.DEBUG) {
                 android.util.Log.w("TunnelService", "exit probe failed: " + error);
             }
+            TunnelTarget.ResolvedTarget target = activeTarget;
+            if (allowAutoFailover
+                    && !direct
+                    && target != null
+                    && target.kind == TunnelTarget.Kind.BALANCER
+                    && !TunnelTarget.STRATEGY_ROUND_ROBIN.equals(target.balancer.strategy)
+                    && target.members.size() > 1) {
+                String failedKey = diagNode == null ? null : diagNode.key;
+                CORE.execute(() -> rebalanceOnCore(attempt, failedKey, false));
+                return;
+            }
             String reason =
                     direct
                             ? getString(R.string.tunnel_direct_probe_failed)
-                            : probeFailure(error, node);
+                            : (diagNode != null
+                                    ? probeFailure(error, diagNode)
+                                    : getString(R.string.tunnel_probe_io_error));
             main.post(() -> {
                 if (attempt != generation || handle.cancelled) return;
-                event("代理", node.name + " · " + reason);
+                event("代理", label + " · " + reason);
                 publish(Phase.UNVERIFIED, getString(R.string.tunnel_vpn_still_running, reason));
                 getSystemService(NotificationManager.class)
                         .notify(NOTIFICATION, notification(getString(R.string.state_exit_check_failed)));
@@ -713,13 +919,131 @@ public final class TunnelService extends VpnService {
         }
     }
 
-    private void establish(long attempt, ProxyNode node) {
+    private void rebalanceOnCore(long attempt, String excludeKey, boolean manualCheck) {
+        TunnelTarget.ResolvedTarget target = activeTarget;
+        if (attempt != generation
+                || tunnel == null
+                || target == null
+                || target.kind != TunnelTarget.Kind.BALANCER) {
+            return;
+        }
+        MemberProbeResult picked =
+                pickBestMember(attempt, target.members, target.balancer.strategy, excludeKey);
+        if (attempt != generation || picked == null) return;
+        ProxyNode current = activeDiagnosticNode;
+        boolean sameMember = current != null && current.key.equals(picked.node.key);
+        if (sameMember && picked.latencyMs >= 0) {
+            activeProbeLatencyMs = picked.latencyMs;
+            String label = target.title + " → " + picked.node.name;
+            main.post(() -> {
+                if (attempt != generation) return;
+                boolean vib = shouldVibrateOnConnect(phase);
+                event("代理", getString(R.string.tunnel_log_exit_probe_ms, label, picked.latencyMs));
+                publish(Phase.CONNECTED, getString(R.string.tunnel_exit_probe_ms, picked.latencyMs));
+                if (vib) vibrateConnected();
+                refreshNotification();
+            });
+            return;
+        }
+        // Only hot-swap on periodic/manual check if excluded (failover) or new node is reachable
+        if (!sameMember
+                && (excludeKey != null
+                        || picked.latencyMs >= 0
+                        && (activeProbeLatencyMs < 0
+                                || picked.latencyMs + 50 < activeProbeLatencyMs
+                                || manualCheck))) {
+            String nextConfig = picked.node.config();
+            RouteProfile.ExternalRules external =
+                    activeExternal != null
+                            ? activeExternal
+                            : RouteProfile.ExternalRules.cnOnly(geoipCnPath);
+            if (shoesHandle > 0) {
+                try {
+                    ShoesNative.stop(shoesHandle);
+                } catch (Exception ignored) {
+                }
+                shoesHandle = 0;
+            }
+            try {
+                long handle = startShoesTun(nextConfig, resolverDns, external);
+                if (handle <= 0) {
+                    closeCore();
+                    fail(attempt, diagnostic(new IOException("shoes failed to reload TUN"), false));
+                    return;
+                }
+                shoesHandle = handle;
+                activeBaseConfig = nextConfig;
+                activeDiagnosticNode = picked.node;
+                activeSubNodeName = picked.node.name;
+                activeProbeLatencyMs = picked.latencyMs;
+                String label = target.title + " → " + picked.node.name;
+                event(
+                        "代理",
+                        getString(
+                                R.string.tunnel_log_switching,
+                                label,
+                                MainActivity.routeLabel(this, activeMode)));
+                if (picked.latencyMs >= 0) {
+                    main.post(() -> {
+                        if (attempt != generation) return;
+                        boolean vib = shouldVibrateOnConnect(phase);
+                        event("代理", getString(R.string.tunnel_log_exit_probe_ms, label, picked.latencyMs));
+                        publish(Phase.CONNECTED, getString(R.string.tunnel_exit_probe_ms, picked.latencyMs));
+                        if (vib) vibrateConnected();
+                        refreshNotification();
+                    });
+                    return;
+                }
+            } catch (Exception | LinkageError error) {
+                closeCore();
+                fail(attempt, diagnostic(error, false));
+                return;
+            }
+        }
+        main.post(() -> {
+            if (attempt == generation) checkExit(attempt, false, false);
+        });
+    }
+
+    private void scheduleBalancerTimer(long attempt, TunnelTarget.ResolvedTarget target) {
+        cancelBalancerTimer();
+        if (target == null
+                || target.kind != TunnelTarget.Kind.BALANCER
+                || TunnelTarget.STRATEGY_ROUND_ROBIN.equals(target.balancer.strategy)
+                || target.balancer.intervalSec <= 0
+                || target.members.size() <= 1) {
+            return;
+        }
+        long delayMs = target.balancer.intervalSec * 1000L;
+        pendingBalancerTick =
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        if (attempt != generation || !busy()) return;
+                        if (phase == Phase.CONNECTED || phase == Phase.UNVERIFIED) {
+                            CORE.execute(() -> rebalanceOnCore(attempt, null, false));
+                        }
+                        main.postDelayed(this, delayMs);
+                    }
+                };
+        main.postDelayed(pendingBalancerTick, delayMs);
+    }
+
+    private void cancelBalancerTimer() {
+        if (pendingBalancerTick != null) {
+            main.removeCallbacks(pendingBalancerTick);
+            pendingBalancerTick = null;
+        }
+    }
+
+    private void establish(
+            long attempt, String sessionName, String baseConfig, long preMeasuredMs) {
         if (attempt != generation) return;
         try {
             initCore(getApplicationContext());
             ConnectivityManager cm = getSystemService(ConnectivityManager.class);
             Network underlying = findUnderlyingNetwork(cm);
-            Builder builder = new Builder().setSession(node.name).setConfigureIntent(openApp())
+            Builder builder = new Builder().setSession(sessionName).setConfigureIntent(openApp())
                     .setMtu(mtu).addAddress("10.86.0.1", 32).addAddress("fd86:7368::1", 128)
                     .addRoute("0.0.0.0", 0).addRoute("::", 0)
                     .addDisallowedApplication(getPackageName()).setMetered(false);
@@ -742,17 +1066,22 @@ public final class TunnelService extends VpnService {
             for (String server : dns) builder.addDnsServer(server);
             tunnel = builder.establish();
             if (tunnel == null) throw new SecurityException("VPN permission revoked");
+            tunOpen = true;
             if (attempt != generation) {
                 closeCore();
                 return;
+            }
+            if (activeRouteLinks != null && !activeRouteLinks.isEmpty()) {
+                GeoAssets.syncRouteLinks(getApplicationContext(), activeRouteLinks, false);
             }
             RouteProfile.ExternalRules external =
-                    GeoAssets.resolve(getApplicationContext(), activeProfile, geoipCnPath);
+                    GeoAssets.resolve(
+                            getApplicationContext(), activeProfile, geoipCnPath, activeRouteLinks);
             if (attempt != generation) {
                 closeCore();
                 return;
             }
-            long handle = startShoesTun(node, resolverDns, external);
+            long handle = startShoesTun(baseConfig, resolverDns, external);
             if (handle <= 0) throw new IOException("shoes failed to start TUN");
             shoesHandle = handle;
             activeExternal = external;
@@ -762,10 +1091,34 @@ public final class TunnelService extends VpnService {
             }
             event("DNS", getString(R.string.tunnel_log_dns, String.join(" / ", dns)));
             final Network initialUnderlying = underlying;
+            final TunnelTarget.ResolvedTarget target = activeTarget;
             main.post(() -> {
                 if (attempt == generation) {
                     registerNetworkCallback(attempt, initialUnderlying);
-                    checkExit(attempt, node, true);
+                    scheduleBalancerTimer(attempt, target);
+                    if (preMeasuredMs >= 0 && !"REJECT".equals(probePolicy)) {
+                        String label =
+                                activeSubNodeName.isEmpty()
+                                        ? nodeName
+                                        : nodeName + " → " + activeSubNodeName;
+                        event("代理", getString(R.string.tunnel_log_exit_probe_ms, label, preMeasuredMs));
+                        publish(Phase.CONNECTED, getString(R.string.tunnel_exit_probe_ms, preMeasuredMs));
+                        vibrateConnected();
+                        getSystemService(NotificationManager.class)
+                                .notify(NOTIFICATION, notification(getString(R.string.state_connected)));
+                    } else if (target != null
+                            && target.kind == TunnelTarget.Kind.BALANCER
+                            && !TunnelTarget.STRATEGY_ROUND_ROBIN.equals(target.balancer.strategy)
+                            && target.members.size() > 1
+                            && !"REJECT".equals(probePolicy)
+                            && !"DIRECT".equals(probePolicy)) {
+                        // Pre-TUN HTTPS probe fell back to TCP (e.g. after a prior VPN disconnect);
+                        // now that TUN is up and shoes's protector is active, rebalance via real HTTPS.
+                        publish(Phase.CHECKING, getString(R.string.balancer_selecting_node));
+                        CORE.execute(() -> rebalanceOnCore(attempt, null, true));
+                    } else {
+                        checkExit(attempt, true, true);
+                    }
                 }
             });
         } catch (Exception | LinkageError error) {
@@ -775,10 +1128,10 @@ public final class TunnelService extends VpnService {
     }
 
     private long startShoesTun(
-            ProxyNode node, String dnsServer, RouteProfile.ExternalRules external) {
+            String baseConfig, String dnsServer, RouteProfile.ExternalRules external) {
         String finalConfig =
                 activeProfile.apply(
-                        node.config(),
+                        baseConfig,
                         activeMode,
                         mtu,
                         dnsServer,
@@ -788,7 +1141,7 @@ public final class TunnelService extends VpnService {
         if (handle <= 0 && external.hasCustomSources()) {
             String fallbackConfig =
                     activeProfile.apply(
-                            node.config(),
+                            baseConfig,
                             activeMode,
                             mtu,
                             dnsServer,
@@ -890,7 +1243,7 @@ public final class TunnelService extends VpnService {
     private void reloadCoreForDns(long attempt, String nextDns) {
         if (attempt != generation
                 || tunnel == null
-                || activeNode == null
+                || activeBaseConfig == null
                 || activeProfile == null
                 || nextDns.equals(resolverDns)) {
             return;
@@ -907,7 +1260,7 @@ public final class TunnelService extends VpnService {
                         ? activeExternal
                         : RouteProfile.ExternalRules.cnOnly(geoipCnPath);
         try {
-            long handle = startShoesTun(activeNode, nextDns, external);
+            long handle = startShoesTun(activeBaseConfig, nextDns, external);
             if (handle <= 0) {
                 closeCore();
                 fail(attempt, diagnostic(new IOException("shoes failed to reload TUN"), false));
@@ -987,8 +1340,9 @@ public final class TunnelService extends VpnService {
     private Notification notification(String state) {
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, TunnelService.class).setAction(STOP),
                 PendingIntent.FLAG_IMMUTABLE);
+        String text = activeSubNodeName.isEmpty() ? nodeName : nodeName + " · " + activeSubNodeName;
         return new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_icbm)
-                .setContentTitle(state).setContentText(nodeName).setContentIntent(openApp())
+                .setContentTitle(state).setContentText(text).setContentIntent(openApp())
                 .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .addAction(
                         new Notification.Action.Builder(
@@ -1002,8 +1356,12 @@ public final class TunnelService extends VpnService {
         finishing = true;
         switchingNode = false;
         abortActiveProbe();
+        cancelBalancerTimer();
         unregisterNetworkCallback();
-        activeNode = null;
+        activeTarget = null;
+        activeDiagnosticNode = null;
+        activeBaseConfig = null;
+        activeSubNodeName = "";
         activeNodeKey = null;
         event("代理", error == null ? getString(R.string.tunnel_log_disconnected) : error);
         long attempt = ++generation;
@@ -1022,6 +1380,7 @@ public final class TunnelService extends VpnService {
 
     private void closeCore() {
         activeExternal = null;
+        tunOpen = false;
         if (shoesHandle > 0) {
             try { ShoesNative.stop(shoesHandle); } catch (Exception ignored) { /* Always release the app-owned FD. */ }
             shoesHandle = 0;
@@ -1040,8 +1399,10 @@ public final class TunnelService extends VpnService {
         generation++;
         switchingNode = false;
         abortActiveProbe();
+        cancelBalancerTimer();
         unregisterNetworkCallback();
         activeNodeKey = null;
+        activeSubNodeName = "";
         if (runningInstance == this) runningInstance = null;
         CORE.execute(this::closeCore);
         if (busy()) publish(Phase.IDLE, "");

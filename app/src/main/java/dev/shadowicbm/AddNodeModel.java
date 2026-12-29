@@ -56,7 +56,7 @@ public final class AddNodeModel extends AndroidViewModel {
                     try (NodeStore store = new NodeStore(getApplication())) {
                         String message;
                         if (subscription) {
-                            SubscriptionFeed feed = SubscriptionFeed.fetch(input);
+                            SubscriptionFeed feed = SubscriptionFeed.fetch(getApplication(), input);
                             if (closed) return;
                             String prevActiveKey = TunnelService.activeNodeKey;
                             boolean wasConnected = TunnelService.hasActiveConnection();

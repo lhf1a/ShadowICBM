@@ -413,4 +413,79 @@
     <string name="store_sub_removed_active_node">Subscription removed the active node. Disconnect VPN before updating.</string>
     <string name="store_node_missing">Original node no longer exists. Go back and try again.</string>
     <string name="store_duplicate_node">A node with identical connection parameters already exists</string>
+
+    <!-- HWID -->
+    <string name="hwid_send_title">Send device HWID</string>
+    <string name="hwid_device_title">Device HWID</string>
+    <string name="hwid_dialog_body">Current HWID:\n%1$s\n\nWhen enabled, subscription and remote config requests include x-hwid, x-device-os, x-ver-os, and x-device-model headers.</string>
+    <string name="hwid_copy">Copy</string>
+    <string name="hwid_copied">HWID copied to clipboard</string>
+    <string name="hwid_reset">Reset HWID</string>
+    <string name="hwid_reset_done">HWID regenerated</string>
+
+    <!-- Remote Route Links -->
+    <string name="route_links_heading">Remote route links</string>
+    <string name="route_link_add">Add route rule via link</string>
+    <string name="route_link_url_hint">Rule-set URL</string>
+    <string name="route_link_url_helper">Supports .srs, .mrs, sing-box .json, Clash .yaml, and text rule lists</string>
+    <string name="route_link_name_hint">Rule name (optional)</string>
+    <string name="route_link_policy_label">Action policy</string>
+    <string name="route_link_behavior_label">Rule format</string>
+    <string name="route_link_behavior_auto">Auto detect</string>
+    <string name="route_link_policy_proxy">PROXY</string>
+    <string name="route_link_policy_direct">DIRECT</string>
+    <string name="route_link_policy_reject">REJECT</string>
+    <string name="route_link_added">Added route rule %1$s</string>
+    <string name="route_link_updated">Updated route rule %1$s</string>
+    <string name="route_link_deleted">Route rule deleted</string>
+    <string name="route_link_download_failed">Failed to download rule set. Check URL and network.</string>
+    <string name="route_link_detail_body">Policy: %1$s\nFormat: %2$s\nStatus: %3$s\nURL: %4$s</string>
+    <string name="route_link_change_policy">Change policy</string>
+    <string name="route_link_delete_title">Delete route rule?</string>
+
+    <!-- Proxy Chains -->
+    <string name="proxy_chains">Proxy chains</string>
+    <string name="proxy_chain_create">Create chain</string>
+    <string name="proxy_chain_edit">Edit proxy chain</string>
+    <string name="proxy_chain_name_hint">Chain name (optional)</string>
+    <string name="proxy_chain_hop_label">Hop %1$d</string>
+    <string name="proxy_chain_hop_entry">Hop 1 (Entry)</string>
+    <string name="proxy_chain_hop_exit">Hop %1$d (Exit)</string>
+    <string name="proxy_chain_add_hop">Add hop</string>
+    <string name="proxy_chain_select_node">Select node</string>
+    <string name="proxy_chain_need_two_nodes">Add at least 2 nodes before creating a proxy chain.</string>
+    <string name="proxy_chain_saved">Proxy chain saved</string>
+    <string name="proxy_chain_deleted">Proxy chain deleted</string>
+    <string name="proxy_chain_delete_title">Delete proxy chain?</string>
+    <string name="proxy_chain_hops_count">%1$d hops</string>
+    <string name="proxy_chain_tile_empty">Create</string>
+    <string name="proxy_chain_tile_count">%1$d chains</string>
+
+    <!-- Balancers -->
+    <string name="balancers">Balancers</string>
+    <string name="balancer_create">Create balancer</string>
+    <string name="balancer_edit">Edit balancer</string>
+    <string name="balancer_name_hint">Balancer name</string>
+    <string name="balancer_strategy_label">Strategy</string>
+    <string name="balancer_strategy_lowest_delay">Lowest delay</string>
+    <string name="balancer_strategy_failover">Failover</string>
+    <string name="balancer_strategy_round_robin">Round-robin</string>
+    <string name="balancer_scope_label">Node pool</string>
+    <string name="balancer_scope_all">All nodes</string>
+    <string name="balancer_scope_local">Local nodes</string>
+    <string name="balancer_scope_custom">Custom nodes (%1$d)</string>
+    <string name="balancer_pick_members">Select member nodes</string>
+    <string name="balancer_interval_label">Auto re-check</string>
+    <string name="balancer_interval_off">Off</string>
+    <string name="balancer_interval_min">Every %1$d min</string>
+    <string name="balancer_need_nodes">Add at least 1 node before creating a balancer.</string>
+    <string name="balancer_need_custom_nodes">Select at least 1 member node</string>
+    <string name="balancer_saved">Balancer saved</string>
+    <string name="balancer_deleted">Balancer deleted</string>
+    <string name="balancer_delete_title">Delete balancer?</string>
+    <string name="balancer_no_members">Balancer has no available member nodes</string>
+    <string name="balancer_selecting_node">Selecting fastest node</string>
+    <string name="balancer_members_count">%1$d nodes</string>
+    <string name="balancer_tile_empty">Create</string>
+    <string name="balancer_tile_count">%1$d groups</string>
 </resources>

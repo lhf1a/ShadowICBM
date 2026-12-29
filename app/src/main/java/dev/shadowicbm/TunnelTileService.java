@@ -132,9 +132,9 @@ public final class TunnelTileService extends TileService {
             refresh();
             return;
         }
-        ProxyNode selected;
+        TunnelTarget.ResolvedTarget selected;
         try (NodeStore store = new NodeStore(this)) {
-            selected = store.selected();
+            selected = store.selectedTarget();
         }
         if (selected == null) {
             collapseAndOpen(false);
@@ -148,7 +148,8 @@ public final class TunnelTileService extends TileService {
             startForegroundService(
                     new Intent(this, TunnelService.class)
                             .setAction(TunnelService.CONNECT)
-                            .putExtra("node", selected.key));
+                            .putExtra("node", selected.key)
+                            .putExtra("nodeName", selected.title));
             refresh();
         } catch (RuntimeException e) {
             collapseAndOpen(true);
@@ -176,17 +177,16 @@ public final class TunnelTileService extends TileService {
     private void refresh() {
         Tile tile = getQsTile();
         if (tile == null) return;
-        ProxyNode selected;
+        TunnelTarget.ResolvedTarget selected;
         try (NodeStore store = new NodeStore(this)) {
-            selected = store.selected();
+            selected = store.selectedTarget();
         }
-        String selectedLabel =
-                selected == null
-                        ? null
-                        : (selected.name.equals(selected.address)
-                                ? selected.endpoint()
-                                : selected.name);
-        State state = resolveState(TunnelService.phase, TunnelService.nodeName, selectedLabel);
+        String selectedLabel = selected == null ? null : selected.title;
+        String activeLabel =
+                TunnelService.activeSubNodeName.isEmpty()
+                        ? TunnelService.nodeName
+                        : TunnelService.nodeName + " · " + TunnelService.activeSubNodeName;
+        State state = resolveState(TunnelService.phase, activeLabel, selectedLabel);
         tile.setLabel(getString(R.string.app_name));
         tile.setIcon(Icon.createWithResource(this, R.drawable.ic_icbm));
         tile.setState(state.tileState);

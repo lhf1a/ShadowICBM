@@ -1,5 +1,7 @@
 package dev.shadowicbm;
 
+import android.content.Context;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -140,6 +142,124 @@ final class RouteProfile {
         }
     }
 
+    static final class DetectedRouteLink {
+        final String defaultName;
+        final String shoesFormat;
+        final String behavior;
+        final String ext;
+
+        DetectedRouteLink(String defaultName, String shoesFormat, String behavior, String ext) {
+            this.defaultName = defaultName;
+            this.shoesFormat = shoesFormat;
+            this.behavior = behavior;
+            this.ext = ext;
+        }
+    }
+
+    static final class RouteLinkRule {
+        final String path;
+        final String shoesFormat;
+        final String behavior;
+        final String policy;
+
+        RouteLinkRule(String path, String shoesFormat, String behavior, String policy) {
+            this.path = path;
+            this.shoesFormat = shoesFormat;
+            this.behavior = behavior;
+            this.policy = normalizeRoutePolicy(policy);
+        }
+
+        JsonObject toShoesRule() {
+            JsonObject cond = new JsonObject();
+            cond.addProperty("path", path);
+            cond.addProperty("format", shoesFormat);
+            if (behavior != null && !behavior.isEmpty()) {
+                cond.addProperty("behavior", behavior);
+            }
+            JsonObject rule = new JsonObject();
+            rule.add("conditions", cond);
+            if ("REJECT".equals(policy)) {
+                rule.addProperty("action", "block");
+            } else {
+                rule.addProperty("action", "allow");
+                rule.addProperty("client_chain", policy);
+            }
+            return rule;
+        }
+    }
+
+    static String normalizeRoutePolicy(String raw) {
+        if (raw == null) return "PROXY";
+        String up = raw.trim().toUpperCase(Locale.ROOT);
+        if ("DIRECT".equals(up) || "REJECT".equals(up)) return up;
+        return "PROXY";
+    }
+
+    static DetectedRouteLink detectRouteLink(String url, String requestedBehavior) {
+        URI uri = stripFragment(configAddress(url));
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        String fileName = "";
+        int slash = path.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < path.length()) {
+            fileName = path.substring(slash + 1);
+        }
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        String lowerPath = path.toLowerCase(Locale.ROOT);
+        String defaultName = fileName.isEmpty() ? uri.getHost() : fileName;
+        int dot = defaultName.lastIndexOf('.');
+        if (dot > 0) defaultName = defaultName.substring(0, dot);
+        if (defaultName.isEmpty()) defaultName = uri.getHost();
+
+        String req = requestedBehavior == null ? "" : requestedBehavior.trim().toLowerCase(Locale.ROOT);
+        boolean explicitBehavior =
+                "domain".equals(req) || "ipcidr".equals(req) || "classical".equals(req);
+        boolean hintsIp =
+                lowerPath.contains("ipcidr")
+                        || lowerPath.contains("geoip")
+                        || lower.contains("-ip")
+                        || lower.contains("_ip")
+                        || lower.startsWith("ip.")
+                        || lower.startsWith("ip-")
+                        || lower.startsWith("ip_")
+                        || lower.contains("cidr");
+        boolean hintsDomain =
+                lowerPath.contains("geosite")
+                        || lowerPath.contains("domain")
+                        || lower.contains("site");
+
+        if (lower.endsWith(".srs")) {
+            return new DetectedRouteLink(defaultName, "srs", "", ".srs");
+        }
+        if (lower.endsWith(".json")) {
+            return new DetectedRouteLink(defaultName, "singbox_json", "", ".json");
+        }
+        if (lower.endsWith(".mrs")) {
+            String behavior =
+                    "ipcidr".equals(req)
+                            ? "ipcidr"
+                            : "domain".equals(req)
+                                    ? "domain"
+                                    : (hintsIp && !hintsDomain ? "ipcidr" : "domain");
+            return new DetectedRouteLink(defaultName, "mrs", behavior, ".mrs");
+        }
+        if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
+            String behavior =
+                    explicitBehavior
+                            ? req
+                            : (hintsIp && !hintsDomain
+                                    ? "ipcidr"
+                                    : hintsDomain && !hintsIp ? "domain" : "classical");
+            return new DetectedRouteLink(defaultName, "mihomo_yaml", behavior, ".yaml");
+        }
+        String behavior =
+                explicitBehavior
+                        ? req
+                        : (hintsIp && !hintsDomain
+                                ? "ipcidr"
+                                : hintsDomain && !hintsIp ? "domain" : "classical");
+        return new DetectedRouteLink(defaultName, "mihomo_text", behavior, ".txt");
+    }
+
     static final class ExternalRules {
         final String geoipCnPath;
         final String geoipDatPath;
@@ -147,6 +267,7 @@ final class RouteProfile {
         final String geositeDatPath;
         final Set<String> geositeCodes;
         final Map<String, ResolvedProvider> providers;
+        final List<RouteLinkRule> routeLinks;
 
         ExternalRules(
                 String geoipCnPath,
@@ -155,12 +276,31 @@ final class RouteProfile {
                 String geositeDatPath,
                 Set<String> geositeCodes,
                 Map<String, ResolvedProvider> providers) {
+            this(
+                    geoipCnPath,
+                    geoipDatPath,
+                    geoipCodes,
+                    geositeDatPath,
+                    geositeCodes,
+                    providers,
+                    Collections.emptyList());
+        }
+
+        ExternalRules(
+                String geoipCnPath,
+                String geoipDatPath,
+                Set<String> geoipCodes,
+                String geositeDatPath,
+                Set<String> geositeCodes,
+                Map<String, ResolvedProvider> providers,
+                List<RouteLinkRule> routeLinks) {
             this.geoipCnPath = geoipCnPath;
             this.geoipDatPath = geoipDatPath;
             this.geoipCodes = geoipCodes == null ? Collections.emptySet() : geoipCodes;
             this.geositeDatPath = geositeDatPath;
             this.geositeCodes = geositeCodes == null ? Collections.emptySet() : geositeCodes;
             this.providers = providers == null ? Collections.emptyMap() : providers;
+            this.routeLinks = routeLinks == null ? Collections.emptyList() : routeLinks;
         }
 
         static ExternalRules cnOnly(String geoipCnPath) {
@@ -170,11 +310,15 @@ final class RouteProfile {
                     Collections.emptySet(),
                     null,
                     Collections.emptySet(),
-                    Collections.emptyMap());
+                    Collections.emptyMap(),
+                    Collections.emptyList());
         }
 
         boolean hasCustomSources() {
-            return geoipDatPath != null || geositeDatPath != null || !providers.isEmpty();
+            return geoipDatPath != null
+                    || geositeDatPath != null
+                    || !providers.isEmpty()
+                    || !routeLinks.isEmpty();
         }
     }
 
@@ -472,7 +616,8 @@ final class RouteProfile {
         }
     }
 
-    private static FetchedPayload download(URI initial, String userAgent) throws IOException {
+    private static FetchedPayload download(Context context, URI initial, String userAgent)
+            throws IOException {
         URI uri = stripFragment(initial);
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
@@ -482,6 +627,7 @@ final class RouteProfile {
                 connection.setReadTimeout(20000);
                 connection.setRequestProperty("User-Agent", userAgent);
                 connection.setRequestProperty("Accept", "*/*");
+                DeviceHwid.applyHeaders(context, connection);
                 int code = connection.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String to = connection.getHeaderField("Location");
@@ -534,8 +680,12 @@ final class RouteProfile {
     }
 
     static RemoteConfig fetch(String url) throws IOException {
+        return fetch(null, url);
+    }
+
+    static RemoteConfig fetch(Context context, String url) throws IOException {
         URI initial = configAddress(url);
-        FetchedPayload primary = download(initial, SHADOWROCKET_USER_AGENT);
+        FetchedPayload primary = download(context, initial, SHADOWROCKET_USER_AGENT);
         RouteProfile parsed = null;
         IllegalArgumentException primaryError = null;
         try {
@@ -545,7 +695,7 @@ final class RouteProfile {
         }
         if (parsed == null || !parsed.hasExplicitRules) {
             try {
-                FetchedPayload clash = download(initial, CLASH_USER_AGENT);
+                FetchedPayload clash = download(context, initial, CLASH_USER_AGENT);
                 RouteProfile clashParsed = parse(clash.body);
                 if (parsed == null
                         || (clashParsed.hasExplicitRules && clashParsed.ruleCount() > 0)) {
@@ -1145,7 +1295,13 @@ final class RouteProfile {
             tun.addProperty("sniff", false);
             outRules.add(fallbackRule(mode.equals(DIRECT) ? "DIRECT" : "PROXY"));
         } else {
-            tun.addProperty("sniff", !rules.isEmpty());
+            boolean hasCustomLinks = external != null && !external.routeLinks.isEmpty();
+            tun.addProperty("sniff", !rules.isEmpty() || hasCustomLinks);
+            if (hasCustomLinks) {
+                for (RouteLinkRule linkRule : external.routeLinks) {
+                    outRules.add(linkRule.toShoesRule());
+                }
+            }
             for (Rule r : rules) {
                 JsonObject compiled = r.shoes(usesGeoipCn, external);
                 if (compiled != null) outRules.add(compiled);
